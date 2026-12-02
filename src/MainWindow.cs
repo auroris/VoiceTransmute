@@ -1,0 +1,430 @@
+namespace VoiceTransmute;
+
+internal sealed class MainWindow : Form
+{
+    private readonly HttpClient http;
+    private readonly Settings settings;
+    private readonly Dictionary<string, string> prefs;
+    private readonly CancellationTokenSource closing = new();
+    private readonly CreditMeter credits;
+    private readonly ComboBox voice = Picker(), model = Picker(), tts = Picker(), shortcut = Picker();
+    private readonly ComboBox input = Picker(false), output = Picker(false);
+    private readonly ComboBox mode = Picker(false), micShortcut = Picker();
+    private readonly TextBox folder = new() { Dock = DockStyle.Fill };
+    private readonly CheckBox noise = new() { AutoSize = true, Text = "Remove background noise" };
+    private readonly Button start = new() { Text = "Start session", AutoSize = true };
+    private readonly Button mute = new() { Text = "Mute mic", AutoSize = true };
+    private readonly Button type = new() { Text = "Type to speak", AutoSize = true };
+    private readonly Button file = new() { Text = "Convert file…", AutoSize = true };
+    private readonly Button browse = new() { Text = "Browse…", AutoSize = true };
+    private readonly LinkLabel reload = new() { Text = "Refresh voices and models", AutoSize = true };
+    private readonly Label state = new() { Text = "Idle", AutoSize = true, ForeColor = Color.Teal };
+    private readonly TextBox status = new() { ReadOnly = true, Multiline = true, Dock = DockStyle.Fill,
+        BorderStyle = BorderStyle.None, ScrollBars = ScrollBars.Vertical, TabStop = false, AccessibleName = "Activity" };
+    private LiveSession? session;
+    private SpeechPrompt? prompt;
+    private CancellationTokenSource? listening;
+    private Task sessionTask = Task.CompletedTask, fileTask = Task.CompletedTask, catalogTask = Task.CompletedTask;
+    private bool canClose;
+    private bool PushToTalk => mode.SelectedIndex == 1;
+
+    public MainWindow(HttpClient http, Settings settings, Dictionary<string, string> options)
+    {
+        this.http = http;
+        this.settings = settings;
+        credits = new CreditMeter(http, closing.Token);
+        prefs = settings.LoadPreferences();
+        Text = "VoiceTransmute";
+        Font = new Font("Segoe UI", 10);
+        AutoScaleMode = AutoScaleMode.Dpi;
+        BackColor = Color.FromArgb(242, 245, 247);
+        ClientSize = new Size(744, 650);
+        MinimumSize = new Size(645, 610);
+        AutoScroll = true;
+        StartPosition = FormStartPosition.CenterScreen;
+        BuildLayout();
+
+        var voiceId = options.GetValueOrDefault("--voice") ?? prefs.GetValueOrDefault("voice_id") ?? settings.Get("ELEVENLABS_VOICE_ID") ?? Program.DefaultVoice.Id;
+        var savedName = prefs.GetValueOrDefault("voice_id") == voiceId ? prefs.GetValueOrDefault("voice_name") : null;
+        var initialVoice = voiceId == Program.DefaultVoice.Id ? Program.DefaultVoice : new Choice(voiceId, voiceId);
+        voice.Items.Add(string.IsNullOrWhiteSpace(savedName) ? initialVoice : new Choice(voiceId, savedName));
+        voice.SelectedIndex = 0;
+        model.Text = options.GetValueOrDefault("--model") ?? prefs.GetValueOrDefault("model_id") ?? settings.Get("ELEVENLABS_MODEL_ID") ?? Program.DefaultModel;
+        tts.Text = prefs.GetValueOrDefault("tts_model") ?? settings.Get("ELEVENLABS_TTS_MODEL_ID") ?? Program.DefaultTtsModel;
+        shortcut.Items.AddRange(["Shift+Enter", "Ctrl+Alt+Space", "F8", "Mouse4", "Mouse5", "off"]);
+        shortcut.Text = options.GetValueOrDefault("--hotkey") ?? prefs.GetValueOrDefault("tts_hotkey") ?? settings.Get("TTS_HOTKEY") ?? "Shift+Enter";
+        mode.Items.AddRange(["Open mic with mute", "Push to talk"]);
+        mode.SelectedIndex = prefs.GetValueOrDefault("mic_mode") == "ptt" ? 1 : 0;
+        micShortcut.Items.AddRange(["off", "Mouse4", "Mouse5", "F8", "F9", "Ctrl+Alt+V"]);
+        void LoadMicShortcut() => micShortcut.Text = PushToTalk
+            ? prefs.GetValueOrDefault("ptt_hotkey") ?? "Mouse4" : prefs.GetValueOrDefault("mute_hotkey") ?? "off";
+        LoadMicShortcut();
+        mode.SelectedIndexChanged += (_, _) =>
+        {
+            prefs[PushToTalk ? "mute_hotkey" : "ptt_hotkey"] = micShortcut.Text;
+            LoadMicShortcut();
+        };
+        folder.Text = prefs.GetValueOrDefault("recordings_dir") ?? settings.RecordingDirectory;
+        noise.Checked = bool.TryParse(prefs.GetValueOrDefault("remove_noise"), out bool saved) ? saved : settings.Enabled("REMOVE_BACKGROUND_NOISE");
+        FillDevices(input, true, options.GetValueOrDefault("--input"), prefs.GetValueOrDefault("input_device"));
+        FillDevices(output, false, options.GetValueOrDefault("--output"), prefs.GetValueOrDefault("output_device"));
+
+        start.Click += (_, _) =>
+        {
+            if (listening == null) sessionTask = RunSessionAsync();
+            else
+            {
+                start.Enabled = type.Enabled = mute.Enabled = false;
+                state.Text = "Stopping";
+                listening.Cancel();
+            }
+        };
+        mute.Click += (_, _) => { if (!PushToTalk) ToggleMute(); };
+        mute.MouseDown += (_, e) => { if (PushToTalk && e.Button == MouseButtons.Left) Talk(true); };
+        mute.MouseUp += (_, _) => { if (PushToTalk) Talk(false); };
+        mute.MouseCaptureChanged += (_, _) => { if (PushToTalk && !mute.Capture) Talk(false); };
+        type.Click += (_, _) => prompt?.OpenPrompt();
+        voice.SelectionChangeCommitted += (_, _) => { if (voice.SelectedItem is Choice c) session?.SetVoice(c.Id); };
+        voice.Validated += async (_, _) => await CommitVoiceAsync();
+        voice.KeyDown += async (_, e) =>
+        {
+            if (e.KeyCode != Keys.Enter) return;
+            e.SuppressKeyPress = true;
+            await CommitVoiceAsync();
+        };
+        file.Click += (_, _) => fileTask = ConvertFileAsync();
+        browse.Click += (_, _) =>
+        {
+            using var dialog = new FolderBrowserDialog { InitialDirectory = folder.Text, Description = "Save sent and received recordings" };
+            if (dialog.ShowDialog(this) == DialogResult.OK) folder.Text = dialog.SelectedPath;
+        };
+        reload.LinkClicked += (_, _) => catalogTask = RefreshAsync();
+        Shown += (_, _) =>
+        {
+            credits.RefreshBalance();
+            catalogTask = RefreshAsync();
+        };
+        FormClosing += CloseAsync;
+        ToggleControls(false);
+    }
+
+    private static ComboBox Picker(bool editable = true) => new() { Dock = DockStyle.Fill,
+        DropDownStyle = editable ? ComboBoxStyle.DropDown : ComboBoxStyle.DropDownList, IntegralHeight = false, DropDownHeight = 260 };
+
+    private void BuildLayout()
+    {
+        var root = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Padding = new Padding(24, 16, 24, 14), RowCount = 5, ColumnCount = 1 };
+        root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        for (int row = 0; row < root.RowCount; row++) root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        Controls.Add(root);
+        var header = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, AutoSize = true, Padding = new Padding(0, 0, 0, 8) };
+        header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        header.Controls.Add(new Label { Text = "VoiceTransmute", AutoSize = true, Font = new Font(Font.FontFamily, 21, FontStyle.Bold),
+            ForeColor = Color.FromArgb(24, 45, 62) }, 0, 0);
+        state.Anchor = AnchorStyles.Right;
+        state.TextAlign = ContentAlignment.MiddleRight;
+        state.Padding = new Padding(0, 10, 4, 0);
+        header.Controls.Add(state, 1, 0);
+        root.Controls.Add(header, 0, 0);
+        root.Controls.Add(credits, 0, 1);
+
+        var grid = new TableLayoutPanel { Dock = DockStyle.Fill, BackColor = Color.White, Padding = new Padding(14, 10, 14, 10),
+            AutoSize = true, ColumnCount = 2, RowCount = 6 };
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        root.Controls.Add(grid, 0, 2);
+        void Field(string label, Control control, int x, int y, int span = 1, Control? action = null)
+        {
+            var group = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, RowCount = 2, Margin = new Padding(6, 3, 6, 5) };
+            group.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            group.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            group.Controls.Add(new Label { Text = label, AutoSize = true, Margin = new Padding(0, 0, 0, 4) }, 0, 0);
+            control.AccessibleName = label;
+            group.Controls.Add(control, 0, 1);
+            if (action == reload) { group.Controls.Add(action, 1, 0); group.SetColumnSpan(control, 2); }
+            else if (action != null) group.Controls.Add(action, 1, 1);
+            else group.SetColumnSpan(control, 2);
+            grid.Controls.Add(group, x, y);
+            grid.SetColumnSpan(group, span);
+        }
+        Field("Voice", voice, 0, 0, 2, reload);
+        Field("Microphone", input, 0, 1);
+        Field("Playback device", output, 1, 1);
+        Field("Voice changer model", model, 0, 2);
+        Field("Text-to-speech model", tts, 1, 2);
+        Field("Microphone mode", mode, 0, 3);
+        Field("Mute / push-to-talk shortcut", micShortcut, 1, 3);
+        Field("Type-to-speak shortcut", shortcut, 0, 4);
+        Field("Microphone processing", noise, 1, 4);
+        Field("Recordings folder", folder, 0, 5, 2, browse);
+
+        var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true, Padding = new Padding(0, 8, 0, 6) };
+        foreach (var button in new[] { start, mute, type, file })
+        {
+            button.Padding = new Padding(7, 2, 7, 2);
+            actions.Controls.Add(button);
+        }
+        start.BackColor = Color.FromArgb(24, 83, 108);
+        start.ForeColor = Color.White;
+        start.FlatStyle = FlatStyle.Flat;
+        root.Controls.Add(actions, 0, 3);
+        status.BackColor = BackColor;
+        status.Height = Font.Height * 2 + 4;
+        status.Dock = DockStyle.Top;
+        root.Controls.Add(status, 0, 4);
+        Load += (_, _) =>
+        {
+            int frameHeight = Height - ClientSize.Height;
+            int available = Screen.FromControl(this).WorkingArea.Height - frameHeight - 16;
+            ClientSize = new Size(ClientSize.Width, Math.Min(available, root.GetPreferredSize(new Size(ClientSize.Width, 0)).Height));
+        };
+    }
+
+    private static void FillDevices(ComboBox box, bool isInput, string? index, string? saved)
+    {
+        var devices = LiveSession.Devices(isInput);
+        box.Items.AddRange(devices.ToArray());
+        box.SelectedItem = index != null ? devices.Find(d => d.Id == index) :
+            devices.Find(d => d.Name == saved) ?? devices.FirstOrDefault();
+        if (index != null && box.SelectedIndex < 0) throw new ArgumentException($"Unknown device index '{index}'.");
+    }
+
+    private static string Id(ComboBox box) =>
+        box.SelectedItem is Choice choice && box.Text == choice.Name ? choice.Id : box.Text.Trim();
+
+    private static void FillChoices(ComboBox box, List<Choice> choices)
+    {
+        var id = Id(box);
+        if (id.Length > 0 && choices.All(c => c.Id != id))
+            choices.Insert(0, box.SelectedItem is Choice selected && selected.Id == id ? selected : new(id, id));
+        box.Items.Clear();
+        box.Items.AddRange(choices.ToArray());
+        box.SelectedItem = choices.Find(c => c.Id == id) ?? choices.FirstOrDefault();
+    }
+
+    private async Task CommitVoiceAsync()
+    {
+        var id = Id(voice);
+        if (id.Length == 0 || closing.IsCancellationRequested) return;
+        session?.SetVoice(id);
+        var known = voice.Items.OfType<Choice>().FirstOrDefault(c => c.Id == id && c.Name != id);
+        if (known != null) voice.SelectedItem = known;
+        else await LookupVoiceAsync(id);
+    }
+
+    private async Task LookupVoiceAsync(string id)
+    {
+        if (id.Length == 0 || !http.DefaultRequestHeaders.Contains("xi-api-key")) return;
+        var token = closing.Token;
+        try
+        {
+            var resolved = await ElevenLabs.VoiceAsync(http, id, token);
+            if (token.IsCancellationRequested || Id(voice) != id || resolved.Id != id || resolved.Name == id) return;
+            var existing = voice.Items.OfType<Choice>().FirstOrDefault(c => c.Id == id);
+            if (existing != null) voice.Items.Remove(existing);
+            voice.Items.Insert(0, resolved);
+            voice.SelectedItem = resolved;
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception e)
+        {
+            if (!token.IsCancellationRequested && Id(voice) == id) Report($"Couldn't look up the voice name. {e.Message}");
+        }
+    }
+
+    private async Task RefreshAsync()
+    {
+        if (!HasKey()) return;
+        reload.Enabled = false;
+        try
+        {
+            await Task.WhenAll(LoadVoices(), LoadModels());
+        }
+        finally { reload.Enabled = listening == null && !closing.IsCancellationRequested; }
+
+        async Task LoadVoices()
+        {
+            try
+            {
+                var choices = await ElevenLabs.VoicesAsync(http, closing.Token);
+                var id = Id(voice);
+                bool listedByName = choices.Any(c => c.Id == id && c.Name != id);
+                if (!listedByName) choices.RemoveAll(c => c.Id == id);
+                FillChoices(voice, choices);
+                if (listedByName) return;
+            }
+            catch (Exception e) when (!closing.IsCancellationRequested) { Report($"Voice list unavailable. Enter a voice ID. {e.Message}"); }
+            await LookupVoiceAsync(Id(voice));
+        }
+        async Task LoadModels()
+        {
+            try
+            {
+                var choices = await ElevenLabs.ModelsAsync(http, closing.Token);
+                FillChoices(model, choices.Conversion);
+                FillChoices(tts, choices.Tts);
+            }
+            catch (Exception e) when (!closing.IsCancellationRequested) { Report($"Model list unavailable. Enter a model ID. {e.Message}"); }
+        }
+    }
+
+    private void Report(string message)
+    {
+        if (closing.IsCancellationRequested) return;
+        status.Text = message;
+    }
+
+    private bool HasKey()
+    {
+        if (http.DefaultRequestHeaders.Contains("xi-api-key")) return true;
+        Report("Set ELEVENLABS_API_KEY in .env.local or your environment, then reopen VoiceTransmute.");
+        return false;
+    }
+
+    private void Save()
+    {
+        prefs["voice_id"] = Id(voice);
+        if (voice.SelectedItem is Choice selected && selected.Id == prefs["voice_id"] && selected.Name != selected.Id)
+            prefs["voice_name"] = selected.Name;
+        else
+            prefs.Remove("voice_name");
+        prefs["model_id"] = Id(model);
+        prefs["tts_model"] = Id(tts);
+        prefs["tts_hotkey"] = shortcut.Text.Trim();
+        prefs["mic_mode"] = PushToTalk ? "ptt" : "open";
+        prefs[PushToTalk ? "ptt_hotkey" : "mute_hotkey"] = micShortcut.Text.Trim();
+        prefs["recordings_dir"] = Path.GetFullPath(folder.Text.Trim());
+        prefs["input_device"] = input.Text;
+        prefs["output_device"] = output.Text;
+        prefs["remove_noise"] = noise.Checked.ToString();
+        settings.SavePreferences(prefs);
+    }
+
+    private ElevenLabs Client()
+    {
+        if (Id(voice).Length == 0 || Id(model).Length == 0 || string.IsNullOrWhiteSpace(folder.Text))
+            throw new ArgumentException("Choose a voice, a voice changer model, and a recordings folder.");
+        var path = Path.GetFullPath(folder.Text.Trim());
+        Directory.CreateDirectory(path);
+        return new ElevenLabs(http, Id(model), noise.Checked, path, () => BeginInvoke(credits.RefreshBalance));
+    }
+
+    private async Task RunSessionAsync()
+    {
+        if (!HasKey()) return;
+        try
+        {
+            if (output.SelectedItem is not Choice device || input.SelectedItem is not Choice mic)
+                throw new ArgumentException("Select a microphone or Off, and a playback device.");
+            if (Id(tts).Length == 0) throw new ArgumentException("Choose a text-to-speech model.");
+            var progress = new Progress<string>(Report);
+            int? inputIndex = mic.Id == "off" ? null : int.Parse(mic.Id);
+            var live = new LiveSession(Client(), Id(voice), Id(tts), inputIndex, int.Parse(device.Id), PushToTalk, ((IProgress<string>)progress).Report);
+            session = live;
+            prompt = new SpeechPrompt(live.Speak);
+            var typing = Binding.Parse(shortcut.Text.Trim());
+            var micBinding = inputIndex.HasValue ? Binding.Parse(micShortcut.Text.Trim()) : default;
+            if (typing != default && typing == micBinding)
+                throw new ArgumentException("Choose different shortcuts for the microphone and typed speech.");
+            using var typeBinding = new GlobalShortcut(typing, prompt.OpenPrompt);
+            using var microphoneBinding = new GlobalShortcut(micBinding,
+                PushToTalk ? () => Talk(true) : ToggleMute, PushToTalk ? () => Talk(false) : null);
+            Save();
+            listening = CancellationTokenSource.CreateLinkedTokenSource(closing.Token);
+            var token = listening.Token;
+            using var stopBindings = token.Register(() =>
+            {
+                typeBinding.Dispose();
+                microphoneBinding.Dispose();
+                prompt.Hide();
+            });
+            ToggleControls(true);
+            state.Text = inputIndex == null ? "Typed speech only" : PushToTalk ? "Ready to talk" : "Listening";
+            Report("Recordings are saved in " + prefs["recordings_dir"]);
+            await Task.Run(() => live.RunAsync(token));
+        }
+        catch (OperationCanceledException) when (listening?.IsCancellationRequested == true) { }
+        catch (Exception e) { Report(e.Message); }
+        finally
+        {
+            prompt?.Dispose();
+            prompt = null;
+            session = null;
+            listening?.Dispose();
+            listening = null;
+            ToggleControls(false);
+        }
+    }
+
+    private void ToggleControls(bool running)
+    {
+        start.Text = running ? "Stop session" : "Start session";
+        start.Enabled = true;
+        mute.Enabled = running && Id(input) != "off";
+        mute.Text = PushToTalk ? "Hold to talk" : "Mute mic";
+        type.Enabled = running;
+        foreach (var control in new Control[] { model, tts, input, output, mode, micShortcut, shortcut, folder, browse, noise })
+            control.Enabled = !running;
+        reload.Enabled = !running && catalogTask.IsCompleted;
+        if (!running) state.Text = "Idle";
+    }
+
+    private void ToggleMute()
+    {
+        if (session == null) return;
+        bool muted = session.ToggleMute();
+        mute.Text = muted ? "Unmute mic" : "Mute mic";
+        state.Text = muted ? "Mic muted" : "Listening";
+    }
+
+    private void Talk(bool pressed)
+    {
+        if (session == null) return;
+        session.SetTalking(pressed);
+        state.Text = pressed ? "Recording" : "Ready to talk";
+    }
+
+    private async Task ConvertFileAsync()
+    {
+        if (!HasKey()) return;
+        file.Enabled = false;
+        try
+        {
+            using var dialog = new OpenFileDialog { Filter = "Audio files|*.webm;*.wav;*.mp3;*.m4a;*.flac;*.ogg|All files|*.*" };
+            if (dialog.ShowDialog(this) != DialogResult.OK) return;
+            var api = Client();
+            Save();
+            using var source = File.OpenRead(dialog.FileName);
+            Report("Converting " + Path.GetFileName(dialog.FileName));
+            var received = await api.ConvertAsync(source, Path.GetFileName(dialog.FileName), Id(voice), CancellationToken.None);
+            Report("Saved " + received);
+        }
+        catch (OperationCanceledException) when (closing.IsCancellationRequested) { }
+        catch (Exception e) { Report(e.Message); }
+        finally { file.Enabled = true; }
+    }
+
+    private async void CloseAsync(object? sender, FormClosingEventArgs e)
+    {
+        if (canClose) return;
+        e.Cancel = true;
+        if (closing.IsCancellationRequested) return;
+        Enabled = false;
+        state.Text = "Closing";
+        status.Text = "Finishing any recording already submitted.";
+        closing.Cancel();
+        await Task.WhenAll(sessionTask, fileTask, catalogTask, credits.Pending).ConfigureAwait(ConfigureAwaitOptions.ContinueOnCapturedContext | ConfigureAwaitOptions.SuppressThrowing);
+        try { Save(); }
+        catch (Exception error) { MessageBox.Show(this, error.Message, "Could not save settings"); }
+        canClose = true;
+        BeginInvoke(Close);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) closing.Dispose();
+        base.Dispose(disposing);
+    }
+}

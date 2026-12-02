@@ -114,6 +114,8 @@ def pick_voice(voices: list[dict]) -> str:
 
     prefs = load_prefs()
     saved_voice = prefs.get("voice_id", config.VOICE_ID)
+    if all(v["voice_id"] != saved_voice for v in voices):
+        voices = [{"voice_id": saved_voice, "name": saved_voice}, *voices]
 
     configured_idx = None
     for i, v in enumerate(voices):

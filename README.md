@@ -1,103 +1,55 @@
 # VoiceTransmute
 
-Speedy speech-to-speech voice changer powered by the ElevenLabs API.
+VoiceTransmute is a Windows desktop voice changer built in C#. It sends a completed recording to ElevenLabs Voice Changer and plays the returned MP3 through the output device you choose. Silero runs locally through ONNX Runtime to detect microphone speech. [Voice Changer API](https://elevenlabs.io/docs/api-reference/speech-to-speech/convert) · [SileroVad for .NET](https://www.nuget.org/packages/SileroVad/2.1.0)
 
-Captures audio from your microphone, detects speech using Silero VAD, streams it to the ElevenLabs speech-to-speech endpoint, and plays the transformed audio back through your speakers — all with minimal latency.
+## Run on Windows
 
-## Architecture
+Install the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0). From the project folder, copy `.env.example` to `.env.local` on first setup and enter your ElevenLabs key there. An existing `ELEVENLABS_API_KEY` environment variable takes precedence. The app also reads an existing `.env`.
 
-```
-Microphone → [sounddevice] → VAD (Silero) → Streaming HTTP Upload → ElevenLabs STS API
-                                                                           ↓
-                                              Speakers ← [sounddevice] ← PCM Stream
+```powershell
+dotnet run
 ```
 
-Key design decisions for low latency:
+The desktop window lists voices by name and remembers the selected name between launches. The initial voice is **Aleena**. You can also paste a voice ID and press Enter to look up its name. The microphone model defaults to `eleven_multilingual_sts_v2` and the typed-speech model to `eleven_multilingual_v2`.
 
-- **Streaming upload** — The HTTP connection opens at speech onset and PCM audio streams into the request body as it arrives from the mic. The multipart boundary closes when speech ends, so the server already has most of the data before processing starts.
-- **Connection pooling** — TCP/TLS connections to `api.elevenlabs.io` are reused across utterances, avoiding ~100-200ms of handshake overhead per request.
-- **Streaming playback** — Response audio plays as soon as the first chunks arrive, not after the full response is received.
-- **Decoupled pipeline** — Capture, VAD, API streaming, and playback all run independently (async tasks + dedicated threads), so nothing blocks anything else.
+Choose your voice, microphone, playback device, shortcuts, and recordings folder, then select **Start session**. Use headphones or a virtual audio device to keep speaker playback out of your microphone. Voice changes take effect for new requests during a session. Stop the session to change its devices, models, or shortcuts. The window remembers choices in `preferences.json`.
 
-## Setup
+## Speaking and typing
 
-```bash
-# Clone and enter the project
-cd voicetransmute
+The credit bar shows the remaining and total ElevenLabs credits for the current billing period. It refreshes on launch and after each generation. Select **Refresh** next to the balance to check at any time. The meter uses the API key’s **User → Read** permission.
 
-# Create a virtual environment
-python -m venv venv
-venv\Scripts\activate        # Windows
-# source venv/bin/activate   # macOS/Linux
+| Control | Behavior |
+| --- | --- |
+| **Open mic with mute** | Silero detects speech at 16 kHz. After roughly 300 ms of silence, the app submits the phrase. **Mute mic** or the configured mute shortcut toggles capture for conversion. |
+| **Push to talk** | Hold the configured shortcut or the **Hold to talk** button. Release to submit. Long uninterrupted holds are divided into four-minute recordings. |
+| **Type to speak** | The global shortcut or the on-screen button opens an always-on-top text box. Enter or **Speak** submits. Escape cancels. Typed speech uses the current voice and output device, including while the mic is muted. |
+| **Off (typed speech only)** | Choose this microphone option to use the text box without opening a microphone. |
+| **Convert file…** | Select a recording, such as WebM or WAV. The app saves the original and the converted MP3 in the recordings folder. This works while the session is stopped. |
 
-# Install dependencies
-pip install -r requirements.txt
+The typing shortcut defaults to **Shift+Enter**. Push-to-talk defaults to **Mouse4**. Pick a preset or enter a keyboard combination such as `Ctrl+Alt+V`. `Mouse4` and `Mouse5` are the two mouse side buttons. Choose **off** to use the corresponding on-screen control alone. Each active global shortcut is reserved while the session runs.
+
+## Saved recordings
+
+Every request gets a timestamp and unique ID. The default recordings folder is the project directory when running from this checkout. Choose another directory with **Browse…**.
+
+| Request | Sent file | Received file |
+| --- | --- | --- |
+| Microphone or push-to-talk | `vt-…-sent.wav`, the exact uploaded WAV | `vt-…-received.mp3`, the original ElevenLabs response |
+| File conversion | `vt-…-sent.webm`, or the source file's extension and bytes | `vt-…-received.mp3` |
+| Typed speech | `vt-…-sent.txt`, the submitted text | `vt-…-received.mp3` |
+
+Files in each pair share a basename. If ElevenLabs rejects a request, its input remains available and the window displays the error. Generated files, preferences, and local keys are ignored by Git in this checkout.
+
+## Command line
+
+```powershell
+dotnet run -- convert recording.webm output.mp3
+dotnet run -- convert recording.wav output.mp3 --voice S9AUzrVuj5nElOcWrzo1
+dotnet run -- devices
 ```
 
-## Configuration
+The conversion command writes the requested MP3 and the archival pair. Optional desktop launch flags include `--input`, `--output`, `--voice`, `--model`, and `--hotkey`. Device indices come from the `devices` command.
 
-Copy `.env` and fill in your API key:
+## Python compatibility
 
-```
-ELEVENLABS_API_KEY=sk_your_key_here
-ELEVENLABS_VOICE_ID=your_voice_id      # optional, can pick at startup
-ELEVENLABS_MODEL_ID=eleven_multilingual_sts_v2  # optional, can pick at startup
-REMOVE_BACKGROUND_NOISE=false          # ElevenLabs noise removal
-DEBUG=false                            # save input/output MP3s to debug/
-```
-
-VAD tuning is in `config.py`:
-
-| Setting | Default | Purpose |
-|---------|---------|---------|
-| `VAD_THRESHOLD` | `0.65` | Confidence threshold for speech detection (higher = fewer false triggers) |
-| `SILENCE_DURATION_MS` | `300` | Silence duration before an utterance is finalized and sent |
-| `MIN_SPEECH_DURATION_MS` | `300` | Minimum utterance length to send (filters out clicks, breaths) |
-
-## Usage
-
-```bash
-python main.py
-```
-
-The app walks you through selecting:
-1. Input device (microphone)
-2. Output device (speakers/headphones)
-3. Voice (fetched from your ElevenLabs account)
-4. Model (only voice-conversion-capable models are shown)
-
-Press Enter at any prompt to accept the default (first option, or the one from `.env`).
-
-Skip the interactive prompts with CLI flags:
-
-```bash
-python main.py --input 0 --output 1 --voice <voice_id> --model <model_id>
-```
-
-### Runtime Commands
-
-While the app is running:
-
-- **`v`** + Enter — Switch voice mid-session
-- **`q`** + Enter — Quit cleanly
-- **Ctrl+C** — Also quits
-
-## Project Structure
-
-| File | Purpose |
-|------|---------|
-| `main.py` | Entry point, async run loop, wiring |
-| `ui.py` | Device/voice/model pickers, runtime voice switcher |
-| `api_client.py` | Streaming multipart upload to ElevenLabs STS endpoint |
-| `vad.py` | Silero VAD wrapper, emits `SpeechStart`/`SpeechData`/`SpeechEnd` events |
-| `playback.py` | Threaded audio output via sounddevice |
-| `config.py` | Central configuration (env vars + defaults) |
-
-## Requirements
-
-- Python 3.11+
-- An [ElevenLabs](https://elevenlabs.io) account with an API key that has the following permissions:
-  - **Speech to Speech** (Access)
-  - **Voices** (Read)
-  - **User** (Read)
-- A microphone and speakers/headphones
+On Windows, `python main.py` opens the C# desktop app. On macOS and Linux, the Python console client supports Silero-gated microphone conversion and saves a sent WAV and the returned WAV in `RECORDINGS_DIR`. Install Python 3.11 or later and PortAudio, then run `python -m pip install -r requirements.txt` and `python main.py`. The desktop window and global shortcuts require Windows.
