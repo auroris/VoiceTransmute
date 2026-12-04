@@ -3,7 +3,7 @@
 1. Install the [.NET 10 SDK for Windows](https://dotnet.microsoft.com/download/dotnet/10.0).
 2. In this folder, put your ElevenLabs key in `.env.local` as `ELEVENLABS_API_KEY=your_key`. You can copy `.env.example` if you are setting up a fresh checkout.
 3. Run `dotnet run` to open the desktop window.
-4. Choose a voice, a playback device, and a recordings folder. Choose **Open mic with mute** or **Push to talk**, set the shortcuts, and click **Start session**.
+4. Choose a voice, a playback device, and a recordings folder. Choose a microphone mode and click **Start session**. In **Open mic with mute** or **Push to talk**, select **No keybinding** to control the mic with the on-screen button alone. In **Off** mode the app skips mic capture and ignores global hotkeys. Click **Type to speak** to enter text.
 
 Press **Shift+Enter** to type a message. Press Enter to speak it or Escape to dismiss it. For typed speech alone, choose **Off (typed speech only)** in the microphone list.
 

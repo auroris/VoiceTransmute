@@ -5,9 +5,12 @@ namespace VoiceTransmute;
 
 internal readonly record struct Binding(Keys Key, uint Modifiers, int MouseButton)
 {
+    public const string NoKeybinding = "No keybinding";
+
     public static Binding Parse(string text)
     {
-        if (text.Equals("off", StringComparison.OrdinalIgnoreCase)) return default;
+        if (string.IsNullOrWhiteSpace(text) || text.Equals(NoKeybinding, StringComparison.OrdinalIgnoreCase) ||
+            text.Equals("off", StringComparison.OrdinalIgnoreCase)) return default;
         int mouse = text.Replace(" ", "").ToUpperInvariant() switch
         {
             "MOUSE4" or "MOUSEBUTTON4" or "XBUTTON1" => 1,

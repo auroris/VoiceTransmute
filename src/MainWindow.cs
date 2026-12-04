@@ -26,7 +26,9 @@ internal sealed class MainWindow : Form
     private CancellationTokenSource? listening;
     private Task sessionTask = Task.CompletedTask, fileTask = Task.CompletedTask, catalogTask = Task.CompletedTask;
     private bool canClose;
-    private bool PushToTalk => mode.SelectedIndex == 1;
+    private enum MicMode { Open, Ptt, Off }
+    private MicMode CurrentMode => (MicMode)mode.SelectedIndex;
+    private bool PushToTalk => CurrentMode == MicMode.Ptt;
 
     public MainWindow(HttpClient http, Settings settings, Dictionary<string, string> options)
     {
@@ -35,6 +37,7 @@ internal sealed class MainWindow : Form
         credits = new CreditMeter(http, closing.Token);
         prefs = settings.LoadPreferences();
         Text = "VoiceTransmute";
+        Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         Font = new Font("Segoe UI", 10);
         AutoScaleMode = AutoScaleMode.Dpi;
         BackColor = Color.FromArgb(242, 245, 247);
@@ -53,16 +56,31 @@ internal sealed class MainWindow : Form
         tts.Text = prefs.GetValueOrDefault("tts_model") ?? settings.Get("ELEVENLABS_TTS_MODEL_ID") ?? Program.DefaultTtsModel;
         shortcut.Items.AddRange(["Shift+Enter", "Ctrl+Alt+Space", "F8", "Mouse4", "Mouse5", "off"]);
         shortcut.Text = options.GetValueOrDefault("--hotkey") ?? prefs.GetValueOrDefault("tts_hotkey") ?? settings.Get("TTS_HOTKEY") ?? "Shift+Enter";
-        mode.Items.AddRange(["Open mic with mute", "Push to talk"]);
-        mode.SelectedIndex = prefs.GetValueOrDefault("mic_mode") == "ptt" ? 1 : 0;
-        micShortcut.Items.AddRange(["off", "Mouse4", "Mouse5", "F8", "F9", "Ctrl+Alt+V"]);
-        void LoadMicShortcut() => micShortcut.Text = PushToTalk
-            ? prefs.GetValueOrDefault("ptt_hotkey") ?? "Mouse4" : prefs.GetValueOrDefault("mute_hotkey") ?? "off";
+        mode.Items.AddRange(["Open mic with mute", "Push to talk", "Off"]);
+        mode.SelectedIndex = (int)(prefs.GetValueOrDefault("mic_mode") switch
+        {
+            "ptt" => MicMode.Ptt, "off" => MicMode.Off, _ => MicMode.Open
+        });
+        micShortcut.Items.AddRange([Binding.NoKeybinding, "Mouse4", "Mouse5", "F8", "F9", "Ctrl+Alt+V"]);
+        void LoadMicShortcut()
+        {
+            var saved = CurrentMode switch
+            {
+                MicMode.Ptt => prefs.GetValueOrDefault("ptt_hotkey") ?? "Mouse4",
+                MicMode.Open => prefs.GetValueOrDefault("mute_hotkey"),
+                _ => null
+            };
+            micShortcut.Text = string.IsNullOrWhiteSpace(saved) || saved.Equals("off", StringComparison.OrdinalIgnoreCase)
+                ? Binding.NoKeybinding : saved;
+        }
         LoadMicShortcut();
+        var previousMode = CurrentMode;
         mode.SelectedIndexChanged += (_, _) =>
         {
-            prefs[PushToTalk ? "mute_hotkey" : "ptt_hotkey"] = micShortcut.Text;
+            SaveMicShortcut(previousMode);
+            previousMode = CurrentMode;
             LoadMicShortcut();
+            ToggleControls(false);
         };
         folder.Text = prefs.GetValueOrDefault("recordings_dir") ?? settings.RecordingDirectory;
         noise.Checked = bool.TryParse(prefs.GetValueOrDefault("remove_noise"), out bool saved) ? saved : settings.Enabled("REMOVE_BACKGROUND_NOISE");
@@ -283,6 +301,14 @@ internal sealed class MainWindow : Form
         return false;
     }
 
+    private void SaveMicShortcut(MicMode micMode)
+    {
+        if (micMode == MicMode.Off) return;
+        var value = micShortcut.Text.Trim();
+        prefs[micMode == MicMode.Ptt ? "ptt_hotkey" : "mute_hotkey"] =
+            value.Length == 0 || value == Binding.NoKeybinding ? "off" : value;
+    }
+
     private void Save()
     {
         prefs["voice_id"] = Id(voice);
@@ -293,8 +319,8 @@ internal sealed class MainWindow : Form
         prefs["model_id"] = Id(model);
         prefs["tts_model"] = Id(tts);
         prefs["tts_hotkey"] = shortcut.Text.Trim();
-        prefs["mic_mode"] = PushToTalk ? "ptt" : "open";
-        prefs[PushToTalk ? "ptt_hotkey" : "mute_hotkey"] = micShortcut.Text.Trim();
+        prefs["mic_mode"] = CurrentMode.ToString().ToLowerInvariant();
+        SaveMicShortcut(CurrentMode);
         prefs["recordings_dir"] = Path.GetFullPath(folder.Text.Trim());
         prefs["input_device"] = input.Text;
         prefs["output_device"] = output.Text;
@@ -320,11 +346,11 @@ internal sealed class MainWindow : Form
                 throw new ArgumentException("Select a microphone or Off, and a playback device.");
             if (Id(tts).Length == 0) throw new ArgumentException("Choose a text-to-speech model.");
             var progress = new Progress<string>(Report);
-            int? inputIndex = mic.Id == "off" ? null : int.Parse(mic.Id);
+            int? inputIndex = CurrentMode == MicMode.Off || mic.Id == "off" ? null : int.Parse(mic.Id);
             var live = new LiveSession(Client(), Id(voice), Id(tts), inputIndex, int.Parse(device.Id), PushToTalk, ((IProgress<string>)progress).Report);
             session = live;
             prompt = new SpeechPrompt(live.Speak);
-            var typing = Binding.Parse(shortcut.Text.Trim());
+            var typing = CurrentMode == MicMode.Off ? default : Binding.Parse(shortcut.Text.Trim());
             var micBinding = inputIndex.HasValue ? Binding.Parse(micShortcut.Text.Trim()) : default;
             if (typing != default && typing == micBinding)
                 throw new ArgumentException("Choose different shortcuts for the microphone and typed speech.");
@@ -362,11 +388,12 @@ internal sealed class MainWindow : Form
     {
         start.Text = running ? "Stop session" : "Start session";
         start.Enabled = true;
-        mute.Enabled = running && Id(input) != "off";
+        mute.Enabled = running && CurrentMode != MicMode.Off && Id(input) != "off";
         mute.Text = PushToTalk ? "Hold to talk" : "Mute mic";
         type.Enabled = running;
-        foreach (var control in new Control[] { model, tts, input, output, mode, micShortcut, shortcut, folder, browse, noise })
+        foreach (var control in new Control[] { model, tts, output, mode, folder, browse })
             control.Enabled = !running;
+        input.Enabled = micShortcut.Enabled = shortcut.Enabled = noise.Enabled = !running && CurrentMode != MicMode.Off;
         reload.Enabled = !running && catalogTask.IsCompleted;
         if (!running) state.Text = "Idle";
     }
