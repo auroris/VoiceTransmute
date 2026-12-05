@@ -16,6 +16,9 @@ internal sealed class MainWindow : Form
     private readonly Button mute = new() { Text = "Mute mic", AutoSize = true };
     private readonly Button type = new() { Text = "Type to speak", AutoSize = true };
     private readonly Button file = new() { Text = "Convert file…", AutoSize = true };
+    private readonly CheckBox playbackPtt = new() { Text = "Hold F13 during playback", AutoSize = true };
+    private readonly Button sendF13 = new() { Text = "Send F13 in 3 seconds", AutoSize = true };
+    private Task setupKeyTask = Task.CompletedTask;
     private readonly Button browse = new() { Text = "Browse…", AutoSize = true };
     private readonly LinkLabel reload = new() { Text = "Refresh voices and models", AutoSize = true };
     private readonly Label state = new() { Text = "Idle", AutoSize = true, ForeColor = Color.Teal };
@@ -84,6 +87,8 @@ internal sealed class MainWindow : Form
         };
         folder.Text = prefs.GetValueOrDefault("recordings_dir") ?? settings.RecordingDirectory;
         noise.Checked = bool.TryParse(prefs.GetValueOrDefault("remove_noise"), out bool saved) ? saved : settings.Enabled("REMOVE_BACKGROUND_NOISE");
+        playbackPtt.Checked = bool.TryParse(prefs.GetValueOrDefault("playback_ptt"), out bool enabled) && enabled;
+        sendF13.Click += (_, _) => setupKeyTask = SendSetupKeyAsync();
         FillDevices(input, true, options.GetValueOrDefault("--input"), prefs.GetValueOrDefault("input_device"));
         FillDevices(output, false, options.GetValueOrDefault("--output"), prefs.GetValueOrDefault("output_device"));
 
@@ -153,7 +158,7 @@ internal sealed class MainWindow : Form
         root.Controls.Add(credits, 0, 1);
 
         var grid = new TableLayoutPanel { Dock = DockStyle.Fill, BackColor = Color.White, Padding = new Padding(14, 10, 14, 10),
-            AutoSize = true, ColumnCount = 2, RowCount = 6 };
+            AutoSize = true, ColumnCount = 2, RowCount = 7 };
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
         root.Controls.Add(grid, 0, 2);
@@ -181,6 +186,8 @@ internal sealed class MainWindow : Form
         Field("Type-to-speak shortcut", shortcut, 0, 4);
         Field("Microphone processing", noise, 1, 4);
         Field("Recordings folder", folder, 0, 5, 2, browse);
+
+        Field("External push-to-talk", playbackPtt, 0, 6, 2, sendF13);
 
         var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true, Padding = new Padding(0, 8, 0, 6) };
         foreach (var button in new[] { start, mute, type, file })
@@ -311,6 +318,7 @@ internal sealed class MainWindow : Form
         else
             prefs.Remove("voice_name");
         prefs["model_id"] = Id(model);
+        prefs["playback_ptt"] = playbackPtt.Checked.ToString();
         prefs["tts_model"] = Id(tts);
         prefs["tts_hotkey"] = shortcut.Text.Trim();
         prefs["mic_mode"] = CurrentMode.ToString().ToLowerInvariant();
@@ -341,11 +349,21 @@ internal sealed class MainWindow : Form
             if (Id(tts).Length == 0) throw new ArgumentException("Choose a text-to-speech model.");
             var progress = new Progress<string>(Report);
             int? inputIndex = CurrentMode == MicMode.Off || mic.Id == "off" ? null : int.Parse(mic.Id);
-            var live = new LiveSession(Client(), Id(voice), Id(tts), inputIndex, int.Parse(device.Id), PushToTalk, ((IProgress<string>)progress).Report);
+            var live = new LiveSession(Client(), Id(voice), Id(tts), inputIndex, int.Parse(device.Id), PushToTalk, playbackPtt.Checked, ((IProgress<string>)progress).Report);
             session = live;
-            prompt = new SpeechPrompt(live.Speak, Id(tts));
+            prompt = new SpeechPrompt(live.Speak, Id(tts), prefs.GetValueOrDefault("tts_quick_picks"), picks =>
+            {
+                prefs["tts_quick_picks"] = picks;
+                try { settings.SavePreferences(prefs); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                {
+                    Report($"Couldn't save quick picks. {e.Message}");
+                }
+            });
             var typing = CurrentMode == MicMode.Off ? default : Binding.Parse(shortcut.Text.Trim());
             var micBinding = inputIndex.HasValue ? Binding.Parse(micShortcut.Text.Trim()) : default;
+            if (playbackPtt.Checked && (typing.Key == Keys.F13 || micBinding.Key == Keys.F13))
+                throw new ArgumentException("Choose a different VoiceTransmute shortcut so F13 can control playback push-to-talk.");
             if (typing != default && typing == micBinding)
                 throw new ArgumentException("Choose different shortcuts for the microphone and typed speech.");
             using var typeBinding = new GlobalShortcut(typing, prompt.OpenPrompt);
@@ -382,15 +400,32 @@ internal sealed class MainWindow : Form
     private void ToggleControls(bool running)
     {
         start.Text = running ? "Stop session" : "Start session";
-        start.Enabled = true;
+        start.Enabled = setupKeyTask.IsCompleted;
         mute.Enabled = running && CurrentMode != MicMode.Off && Id(input) != "off";
         mute.Text = PushToTalk ? "Hold to talk" : "Mute mic";
         type.Enabled = running;
-        foreach (var control in new Control[] { model, tts, output, mode, folder, browse })
+        foreach (var control in new Control[] { model, tts, output, mode, folder, browse, playbackPtt })
             control.Enabled = !running;
+        sendF13.Enabled = !running && setupKeyTask.IsCompleted;
         input.Enabled = micShortcut.Enabled = shortcut.Enabled = noise.Enabled = !running && CurrentMode != MicMode.Off;
         reload.Enabled = !running && catalogTask.IsCompleted;
         if (!running) state.Text = "Idle";
+    }
+
+    private async Task SendSetupKeyAsync()
+    {
+        sendF13.Enabled = start.Enabled = false;
+        try
+        {
+            Report("Switch to the other app and activate its keybind recorder now.");
+            await Task.Delay(3000, closing.Token);
+            using (new PlaybackKey())
+                await Task.Delay(250, closing.Token);
+            Report("Sent F13.");
+        }
+        catch (OperationCanceledException) when (closing.IsCancellationRequested) { }
+        catch (System.ComponentModel.Win32Exception e) { Report(e.Message); }
+        finally { sendF13.Enabled = start.Enabled = true; }
     }
 
     private void ToggleMute(bool cue = false)
@@ -439,7 +474,7 @@ internal sealed class MainWindow : Form
         state.Text = "Closing";
         status.Text = "Finishing any recording already submitted.";
         closing.Cancel();
-        await Task.WhenAll(sessionTask, fileTask, catalogTask, credits.Pending).ConfigureAwait(ConfigureAwaitOptions.ContinueOnCapturedContext | ConfigureAwaitOptions.SuppressThrowing);
+        await Task.WhenAll(sessionTask, fileTask, catalogTask, setupKeyTask, credits.Pending).ConfigureAwait(ConfigureAwaitOptions.ContinueOnCapturedContext | ConfigureAwaitOptions.SuppressThrowing);
         try { Save(); }
         catch (Exception error) { MessageBox.Show(this, error.Message, "Could not save settings"); }
         canClose = true;

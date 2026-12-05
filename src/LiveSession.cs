@@ -5,7 +5,7 @@ using NAudio.Wave;
 
 namespace VoiceTransmute;
 
-internal sealed class LiveSession(ElevenLabs api, string voiceId, string ttsModel, int? input, int output, bool pushToTalk,
+internal sealed class LiveSession(ElevenLabs api, string voiceId, string ttsModel, int? input, int output, bool pushToTalk, bool playbackPtt,
     Action<string> report)
 {
     private sealed record Request(string Voice, byte[]? Recording = null, string? Text = null);
@@ -185,19 +185,25 @@ internal sealed class LiveSession(ElevenLabs api, string voiceId, string ttsMode
             {
                 using var file = File.OpenRead(path);
                 using var stream = new Mp3FileReaderBase(file, format => new AcmMp3FrameDecompressor(format));
-                using var player = new WaveOutEvent { DeviceNumber = output, DesiredLatency = 100 };
-                var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                player.PlaybackStopped += (_, e) =>
-                {
-                    if (e.Exception != null) done.TrySetException(e.Exception);
-                    else done.TrySetResult();
-                };
-                player.Init(stream);
-                player.Play();
-                using var registration = token.Register(player.Stop);
-                await done.Task;
+                await PlayClipAsync(stream, output, playbackPtt, token);
             }
         }
     }
 
+    private static async Task PlayClipAsync(IWaveProvider stream, int output, bool playbackPtt, CancellationToken token)
+    {
+        using var player = new WaveOutEvent { DeviceNumber = output, DesiredLatency = 100 };
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        player.PlaybackStopped += (_, e) =>
+        {
+            if (e.Exception != null) done.TrySetException(e.Exception);
+            else done.TrySetResult();
+        };
+        player.Init(stream);
+        token.ThrowIfCancellationRequested();
+        using var key = playbackPtt ? new PlaybackKey() : null;
+        player.Play();
+        using var registration = token.Register(player.Stop);
+        await done.Task;
+    }
 }

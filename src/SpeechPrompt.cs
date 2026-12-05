@@ -8,7 +8,7 @@ internal sealed class SpeechPrompt : Form
     private readonly TextBox input = new() { Dock = DockStyle.Fill, AccessibleName = "Text to speak" };
     private readonly Func<string, bool> submit;
 
-    public SpeechPrompt(Func<string, bool> submit, string modelId)
+    public SpeechPrompt(Func<string, bool> submit, string modelId, string? savedPicks, Action<string> savePicks)
     {
         this.submit = submit;
         Text = "VoiceTransmute Â· Type to speak";
@@ -19,31 +19,63 @@ internal sealed class SpeechPrompt : Form
         MaximizeBox = MinimizeBox = ShowInTaskbar = false;
         TopMost = true;
         bool supportsTags = modelId is "eleven_v3" or "eleven_v4" or "eleven_v4_turbo";
-        ClientSize = new Size(470, supportsTags ? 94 : 58);
+        ClientSize = supportsTags ? new Size(620, 405) : new Size(470, 58);
         Padding = new Padding(12);
         var speak = new Button { Text = "Speak", Dock = DockStyle.Right, Width = 76 };
         speak.Click += (_, _) => Submit();
-        Controls.Add(input);
-        Controls.Add(speak);
+        var entry = new Panel { Dock = DockStyle.Top, Height = 32 };
+        entry.Controls.Add(input);
+        entry.Controls.Add(speak);
         if (supportsTags)
         {
-            var tags = new Button { Text = "Emotion tags…", Dock = DockStyle.Bottom, Height = 32 };
-            var menu = new ContextMenuStrip();
-            tags.Disposed += (_, _) => menu.Dispose();
+            var quick = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, AccessibleName = "Quick picks" };
+            var picks = new List<string>();
+            var catalog = new Dictionary<string, string>();
+            var scroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true, AccessibleName = "Emotion tags" };
+            var groups = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 1 };
+            groups.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            scroll.Controls.Add(groups);
+
+            void AddTag(FlowLayoutPanel row, string emotion)
+            {
+                string tag = $"[{emotion}]";
+                var button = new Button { Text = tag,
+                    AccessibleName = tag,
+                    AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Margin = new Padding(2) };
+                button.Click += (_, _) =>
+                {
+                    input.SelectedText = tag + " ";
+                    input.Focus();
+                };
+                button.MouseUp += (_, e) =>
+                {
+                    if (e.Button != MouseButtons.Right) return;
+                    input.Focus();
+                    if (row == quick)
+                    {
+                        picks.Remove(tag);
+                        button.Dispose();
+                    }
+                    else
+                    {
+                        if (picks.Contains(tag)) return;
+                        picks.Add(tag);
+                        AddTag(quick, emotion);
+                    }
+                    savePicks(string.Join("|", picks));
+                };
+                if (row != quick) catalog.Add(tag, emotion);
+                row.Controls.Add(button);
+            }
+
             void AddGroup(string name, params string[] emotions)
             {
-                var group = new ToolStripMenuItem(name);
-                menu.Items.Add(group);
-                foreach (var emotion in emotions)
-                {
-                    var tag = $"[{emotion}]";
-                    group.DropDownItems.Add(tag, null, (_, _) =>
-                    {
-                        input.SelectedText = tag + " ";
-                        input.Focus();
-                    });
-                }
+                groups.Controls.Add(new Label { Text = name, AutoSize = true, Margin = new Padding(2, 6, 2, 0) });
+                var row = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, Margin = Padding.Empty };
+                groups.Controls.Add(row);
+                foreach (var emotion in emotions) AddTag(row, emotion);
             }
+
             AddGroup("Upbeat", "happy", "happily", "excited", "playful", "amazed", "powerful", "proud",
                 "optimistic", "startled", "hopeful", "triumphant", "mischievous", "mischievously");
             AddGroup("Heated", "angry", "mad", "aggressive", "bitter", "critical", "repelled", "disgusted", "frustrated");
@@ -51,16 +83,17 @@ internal sealed class SpeechPrompt : Form
                 "jittery", "puzzled", "frazzled", "nervous");
             AddGroup("Low energy", "sad", "crying", "sorrowful", "tired", "bored", "distant", "despair", "let down");
             AddGroup("Calm and reflective", "peaceful", "content", "curious", "thoughtful", "trusting", "intrigued", "smug");
-            menu.Items.Add("Custom emotion…", null, (_, _) =>
+            foreach (var tag in (savedPicks ?? "[happy]|[sad]|[crying]").Split('|').Distinct())
             {
-                input.SelectedText = "[] ";
-                input.SelectionStart -= 2;
-                input.Focus();
-            });
-            tags.Click += (_, _) => menu.Show(tags, new Point(0, tags.Height));
-            Controls.Add(tags);
+                if (!catalog.TryGetValue(tag, out var emotion)) continue;
+                picks.Add(tag);
+                AddTag(quick, emotion);
+            }
+            Controls.Add(scroll);
+            Controls.Add(quick);
             input.TextChanged += (_, _) => ConvertEmoticons();
         }
+        Controls.Add(entry);
         AcceptButton = speak;
         FormClosing += (_, e) =>
         {
