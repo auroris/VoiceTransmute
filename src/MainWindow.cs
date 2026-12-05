@@ -8,8 +8,8 @@ internal sealed class MainWindow : Form
     private readonly CancellationTokenSource closing = new();
     private readonly CreditMeter credits;
     private readonly ComboBox voice = Picker(), model = Picker(), tts = Picker(), shortcut = Picker();
-    private readonly ComboBox input = Picker(false), output = Picker(false);
-    private readonly ComboBox mode = Picker(false), micShortcut = Picker();
+    private readonly ComboBox input = Picker(), output = Picker();
+    private readonly ComboBox mode = Picker(), micShortcut = Picker();
     private readonly TextBox folder = new() { Dock = DockStyle.Fill };
     private readonly CheckBox noise = new() { AutoSize = true, Text = "Remove background noise" };
     private readonly Button start = new() { Text = "Start session", AutoSize = true };
@@ -52,10 +52,10 @@ internal sealed class MainWindow : Form
         var initialVoice = voiceId == Program.DefaultVoice.Id ? Program.DefaultVoice : new Choice(voiceId, voiceId);
         voice.Items.Add(string.IsNullOrWhiteSpace(savedName) ? initialVoice : new Choice(voiceId, savedName));
         voice.SelectedIndex = 0;
-        model.Text = options.GetValueOrDefault("--model") ?? prefs.GetValueOrDefault("model_id") ?? settings.Get("ELEVENLABS_MODEL_ID") ?? Program.DefaultModel;
-        tts.Text = prefs.GetValueOrDefault("tts_model") ?? settings.Get("ELEVENLABS_TTS_MODEL_ID") ?? Program.DefaultTtsModel;
+        SelectValue(model, options.GetValueOrDefault("--model") ?? prefs.GetValueOrDefault("model_id") ?? settings.Get("ELEVENLABS_MODEL_ID") ?? Program.DefaultModel);
+        SelectValue(tts, prefs.GetValueOrDefault("tts_model") ?? settings.Get("ELEVENLABS_TTS_MODEL_ID") ?? Program.DefaultTtsModel);
         shortcut.Items.AddRange(["Shift+Enter", "Ctrl+Alt+Space", "F8", "Mouse4", "Mouse5", "off"]);
-        shortcut.Text = options.GetValueOrDefault("--hotkey") ?? prefs.GetValueOrDefault("tts_hotkey") ?? settings.Get("TTS_HOTKEY") ?? "Shift+Enter";
+        SelectValue(shortcut, options.GetValueOrDefault("--hotkey") ?? prefs.GetValueOrDefault("tts_hotkey") ?? settings.Get("TTS_HOTKEY") ?? "Shift+Enter");
         mode.Items.AddRange(["Open mic with mute", "Push to talk", "Off"]);
         mode.SelectedIndex = (int)(prefs.GetValueOrDefault("mic_mode") switch
         {
@@ -70,8 +70,8 @@ internal sealed class MainWindow : Form
                 MicMode.Open => prefs.GetValueOrDefault("mute_hotkey"),
                 _ => null
             };
-            micShortcut.Text = string.IsNullOrWhiteSpace(saved) || saved.Equals("off", StringComparison.OrdinalIgnoreCase)
-                ? Binding.NoKeybinding : saved;
+            SelectValue(micShortcut, string.IsNullOrWhiteSpace(saved) || saved.Equals("off", StringComparison.OrdinalIgnoreCase)
+                ? Binding.NoKeybinding : saved);
         }
         LoadMicShortcut();
         var previousMode = CurrentMode;
@@ -103,13 +103,6 @@ internal sealed class MainWindow : Form
         mute.MouseCaptureChanged += (_, _) => { if (PushToTalk && !mute.Capture) Talk(false); };
         type.Click += (_, _) => prompt?.OpenPrompt();
         voice.SelectionChangeCommitted += (_, _) => { if (voice.SelectedItem is Choice c) session?.SetVoice(c.Id); };
-        voice.Validated += async (_, _) => await CommitVoiceAsync();
-        voice.KeyDown += async (_, e) =>
-        {
-            if (e.KeyCode != Keys.Enter) return;
-            e.SuppressKeyPress = true;
-            await CommitVoiceAsync();
-        };
         file.Click += (_, _) => fileTask = ConvertFileAsync();
         browse.Click += (_, _) =>
         {
@@ -126,8 +119,19 @@ internal sealed class MainWindow : Form
         ToggleControls(false);
     }
 
-    private static ComboBox Picker(bool editable = true) => new() { Dock = DockStyle.Fill,
-        DropDownStyle = editable ? ComboBoxStyle.DropDown : ComboBoxStyle.DropDownList, IntegralHeight = false, DropDownHeight = 260 };
+    private static ComboBox Picker()
+    {
+        var box = new ComboBox { Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDownList,
+            IntegralHeight = false, DropDownHeight = 260 };
+        box.KeyPress += (_, e) => e.Handled = !char.IsControl(e.KeyChar);
+        return box;
+    }
+
+    private static void SelectValue(ComboBox box, string value)
+    {
+        if (!box.Items.Contains(value)) box.Items.Add(value);
+        box.SelectedItem = value;
+    }
 
     private void BuildLayout()
     {
@@ -220,16 +224,6 @@ internal sealed class MainWindow : Form
         box.Items.Clear();
         box.Items.AddRange(choices.ToArray());
         box.SelectedItem = choices.Find(c => c.Id == id) ?? choices.FirstOrDefault();
-    }
-
-    private async Task CommitVoiceAsync()
-    {
-        var id = Id(voice);
-        if (id.Length == 0 || closing.IsCancellationRequested) return;
-        session?.SetVoice(id);
-        var known = voice.Items.OfType<Choice>().FirstOrDefault(c => c.Id == id && c.Name != id);
-        if (known != null) voice.SelectedItem = known;
-        else await LookupVoiceAsync(id);
     }
 
     private async Task LookupVoiceAsync(string id)
@@ -349,14 +343,15 @@ internal sealed class MainWindow : Form
             int? inputIndex = CurrentMode == MicMode.Off || mic.Id == "off" ? null : int.Parse(mic.Id);
             var live = new LiveSession(Client(), Id(voice), Id(tts), inputIndex, int.Parse(device.Id), PushToTalk, ((IProgress<string>)progress).Report);
             session = live;
-            prompt = new SpeechPrompt(live.Speak);
+            prompt = new SpeechPrompt(live.Speak, Id(tts));
             var typing = CurrentMode == MicMode.Off ? default : Binding.Parse(shortcut.Text.Trim());
             var micBinding = inputIndex.HasValue ? Binding.Parse(micShortcut.Text.Trim()) : default;
             if (typing != default && typing == micBinding)
                 throw new ArgumentException("Choose different shortcuts for the microphone and typed speech.");
             using var typeBinding = new GlobalShortcut(typing, prompt.OpenPrompt);
             using var microphoneBinding = new GlobalShortcut(micBinding,
-                PushToTalk ? () => Talk(true) : ToggleMute, PushToTalk ? () => Talk(false) : null);
+                PushToTalk ? () => Talk(true, cue: true) : () => ToggleMute(cue: true),
+                PushToTalk ? () => Talk(false, cue: true) : null);
             Save();
             listening = CancellationTokenSource.CreateLinkedTokenSource(closing.Token);
             var token = listening.Token;
@@ -398,18 +393,20 @@ internal sealed class MainWindow : Form
         if (!running) state.Text = "Idle";
     }
 
-    private void ToggleMute()
+    private void ToggleMute(bool cue = false)
     {
         if (session == null) return;
         bool muted = session.ToggleMute();
+        if (cue) MicSounds.Play(!muted);
         mute.Text = muted ? "Unmute mic" : "Mute mic";
         state.Text = muted ? "Mic muted" : "Listening";
     }
 
-    private void Talk(bool pressed)
+    private void Talk(bool pressed, bool cue = false)
     {
         if (session == null) return;
         session.SetTalking(pressed);
+        if (cue) MicSounds.Play(pressed);
         state.Text = pressed ? "Recording" : "Ready to talk";
     }
 

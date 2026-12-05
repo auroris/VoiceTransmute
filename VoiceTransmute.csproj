@@ -9,6 +9,7 @@
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="sounds/*.wav" />
     <Compile Include="src/*.cs" />
     <PackageReference Include="NAudio.WinMM" Version="2.2.1" />
     <PackageReference Include="SileroVad" Version="2.1.0" />
