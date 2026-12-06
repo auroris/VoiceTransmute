@@ -1,0 +1,117 @@
+name: Release
+
+run-name: Release ${{ inputs.version || format('(next {0})', inputs.bump) }}${{ inputs.dry-run && ' (dry run)' || '' }}
+
+# Publishes the Windows application as a signed ZIP on a GitHub release. Starts by hand. The shared steps come from
+# auroris/AurorisNet.Build, whose docs/releasing.md describes them.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to publish, such as 1.2.3 or 1.2.3-rc.1. Leave empty to raise the newest release tag.
+        required: false
+        type: string
+      bump:
+        description: Which part of the newest stable tag to raise when the version is empty
+        type: choice
+        default: patch
+        options:
+          - patch
+          - minor
+      dry-run:
+        description: Build and package only, and keep the ZIP as an artifact
+        type: boolean
+        default: false
+      notes:
+        description: Notes for the GitHub release, in Markdown, shown above the generated list of changes
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: pwsh
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  DOTNET_NOLOGO: '1'
+
+jobs:
+  release:
+    name: Build and publish
+    # The application is a Windows Forms program, so it builds on Windows only.
+    runs-on: windows-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      # Lets the signing step sign in to Azure with the run's GitHub token.
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Choose the version
+        id: version
+        uses: auroris/AurorisNet.Build/actions/version@main
+        with:
+          version: ${{ inputs.version }}
+          bump: ${{ inputs.bump }}
+          dry-run: ${{ inputs.dry-run }}
+
+      # A framework-dependent build for Windows x64: the application needs the .NET 10 Desktop Runtime.
+      - name: Publish the application
+        env:
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          dotnet publish VoiceTransmute.csproj -c Release -r win-x64 --self-contained false `
+            "-p:Version=$env:RELEASE_VERSION" -p:ContinuousIntegrationBuild=true -p:DebugType=none -o artifacts/publish
+          if ($LASTEXITCODE -ne 0) { throw 'Could not publish the application.' }
+
+      # Signs the application's own binaries, before the ZIP and its checksum are made from them. Azure trusts the main
+      # branch alone, so a dry run from another branch packages them unsigned.
+      - name: Sign the application
+        if: github.ref == 'refs/heads/main'
+        uses: auroris/AurorisNet.Build/actions/sign@main
+        with:
+          files: |
+            artifacts/publish/VoiceTransmute.exe
+            artifacts/publish/VoiceTransmute.dll
+          client-id: ${{ vars.SIGNING_CLIENT_ID }}
+          tenant-id: ${{ vars.SIGNING_TENANT_ID }}
+          endpoint: ${{ vars.SIGNING_ENDPOINT }}
+          account: ${{ vars.SIGNING_ACCOUNT }}
+          certificate-profile: ${{ vars.SIGNING_CERTIFICATE_PROFILE }}
+
+      # The ZIP carries the README, the license and an example key file beside the application.
+      - name: Package the ZIP and its checksum
+        env:
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          Copy-Item -Path README.md, LICENSE, .env.example -Destination artifacts/publish
+          New-Item -ItemType Directory -Path artifacts/release -Force | Out-Null
+          $name = "VoiceTransmute-$env:RELEASE_VERSION-win-x64.zip"
+          Compress-Archive -Path artifacts/publish/* -DestinationPath "artifacts/release/$name"
+          $hash = (Get-FileHash "artifacts/release/$name" -Algorithm SHA256).Hash.ToLowerInvariant()
+          [IO.File]::WriteAllText("$PWD/artifacts/release/$name.sha256", "$hash  $name`n", [Text.UTF8Encoding]::new($false))
+
+      - name: Publish
+        uses: auroris/AurorisNet.Build/actions/publish@main
+        with:
+          versions: ${{ steps.version.outputs.versions }}
+          assets: |
+            artifacts/release/*.zip
+            artifacts/release/*.sha256
+          dry-run: ${{ inputs.dry-run }}
+          notes: ${{ inputs.notes }}
