@@ -6,6 +6,12 @@ namespace VoiceTransmute;
 
 internal sealed class ElevenLabs(HttpClient http, string model, bool removeNoise, string directory, Action? generated = null)
 {
+    public static void SetApiKey(HttpClient client, string? key)
+    {
+        client.DefaultRequestHeaders.Remove("xi-api-key");
+        if (key != null) client.DefaultRequestHeaders.Add("xi-api-key", key);
+    }
+
     public static async Task<(long Remaining, long Total)> CreditsAsync(HttpClient http, CancellationToken cancellation)
     {
         var plan = await http.GetFromJsonAsync<JsonElement>("v1/user/subscription", cancellation);

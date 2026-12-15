@@ -1,11 +1,9 @@
-using System.Runtime.InteropServices;
 using System.Threading.Channels;
-using NAudio;
 using NAudio.Wave;
 
 namespace VoiceTransmute;
 
-internal sealed class LiveSession(ElevenLabs api, string voiceId, string ttsModel, int? input, int output, bool pushToTalk, bool playbackPtt,
+internal sealed class LiveSession(ElevenLabs api, string voiceId, string ttsModel, AudioDevice? input, AudioDevice output, bool pushToTalk, bool playbackPtt,
     Action<string> report)
 {
     private sealed record Request(string Voice, byte[]? Recording = null, string? Text = null);
@@ -17,26 +15,6 @@ internal sealed class LiveSession(ElevenLabs api, string voiceId, string ttsMode
     private MemoryStream? heldAudio;
     private string heldVoice = voiceId;
     private bool skipFirstBuffer;
-
-    public static List<Choice> Devices(bool input)
-    {
-        var devices = new List<Choice>();
-        int count = input ? WaveInEvent.DeviceCount : WaveInterop.waveOutGetNumDevs();
-        if (count > 0) devices.Add(new("-1", "Windows default"));
-        for (int i = 0; i < count; i++)
-        {
-            string name;
-            if (input) name = WaveInEvent.GetCapabilities(i).ProductName;
-            else
-            {
-                MmException.Try(WaveInterop.waveOutGetDevCaps(i, out var caps, Marshal.SizeOf<WaveOutCapabilities>()), "waveOutGetDevCaps");
-                name = caps.ProductName;
-            }
-            devices.Add(new(i.ToString(), name));
-        }
-        if (input) devices.Add(new("off", "Off (typed speech only)"));
-        return devices;
-    }
 
     public void SetVoice(string id) => Volatile.Write(ref voice, id);
 
@@ -104,50 +82,33 @@ internal sealed class LiveSession(ElevenLabs api, string voiceId, string ttsMode
         using var session = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         var token = session.Token;
         var playback = Channel.CreateBounded<string>(2);
-        using var capture = input.HasValue ? new WaveInEvent
-        {
-            DeviceNumber = input.Value, WaveFormat = new WaveFormat(SpeechGate.SampleRate, 16, 1), BufferMilliseconds = 32
-        } : null;
-        using var detector = input.HasValue && !pushToTalk ? new SpeechGate() : null;
-        var stopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        if (capture != null)
-        {
-            lock (captureLock) gate = detector;
-            capture.DataAvailable += (_, e) =>
-            {
-                if (!token.IsCancellationRequested) Capture(e.Buffer.AsSpan(0, e.BytesRecorded));
-            };
-            capture.RecordingStopped += (_, e) =>
-            {
-                if (e.Exception != null) stopped.TrySetException(e.Exception);
-                else stopped.TrySetResult();
-            };
-            capture.StartRecording();
-        }
-
+        using var detector = input != null && !pushToTalk ? new SpeechGate() : null;
+        var mic = input == null ? null : new AudioConnection(input, true, report);
+        var speakers = new AudioConnection(output, false, report);
+        using var notifications = new AudioNotifications(mic, speakers);
+        notifications.Start();
+        lock (captureLock) gate = detector;
+        var clips = new SessionPlayback(playback.Reader, playbackPtt);
+        var play = speakers.RunAsync(index => clips.PlayAsync(index, speakers, token), token);
+        var record = mic == null ? Task.Delay(Timeout.Infinite, token)
+            : mic.RunAsync(index => RecordAsync(index, mic, token), token);
         var generate = GenerateAsync();
-        var play = PlayAsync();
         try
         {
-            var ended = await Task.WhenAny(stopped.Task, generate, play);
+            var ended = await Task.WhenAny(record, generate, play);
             await ended;
         }
         finally
         {
             await session.CancelAsync();
-            if (capture != null)
-            {
-                capture.StopRecording();
-                await stopped.Task.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
-            }
+            requests.Writer.TryComplete();
+            await Task.WhenAll(record, generate, play).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
             lock (captureLock)
             {
                 gate = null;
                 heldAudio?.Dispose();
                 heldAudio = null;
             }
-            requests.Writer.TryComplete();
-            await Task.WhenAll(generate, play).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
         }
 
         async Task GenerateAsync()
@@ -178,32 +139,55 @@ internal sealed class LiveSession(ElevenLabs api, string voiceId, string ttsMode
                 catch (Exception e) when (!token.IsCancellationRequested) { report($"Speech request failed: {e.Message}"); }
             }
         }
-
-        async Task PlayAsync()
-        {
-            await foreach (var path in playback.Reader.ReadAllAsync(token))
-            {
-                using var file = File.OpenRead(path);
-                using var stream = new Mp3FileReaderBase(file, format => new AcmMp3FrameDecompressor(format));
-                await PlayClipAsync(stream, output, playbackPtt, token);
-            }
-        }
     }
 
-    private static async Task PlayClipAsync(IWaveProvider stream, int output, bool playbackPtt, CancellationToken token)
+    private async Task RecordAsync(int index, AudioConnection mic, CancellationToken token)
     {
-        using var player = new WaveOutEvent { DeviceNumber = output, DesiredLatency = 100 };
-        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        player.PlaybackStopped += (_, e) =>
+        using var capture = new WaveInEvent
         {
-            if (e.Exception != null) done.TrySetException(e.Exception);
-            else done.TrySetResult();
+            DeviceNumber = index, WaveFormat = new WaveFormat(SpeechGate.SampleRate, 16, 1), BufferMilliseconds = 32
         };
-        player.Init(stream);
-        token.ThrowIfCancellationRequested();
-        using var key = playbackPtt ? new PlaybackKey() : null;
-        player.Play();
-        using var registration = token.Register(player.Stop);
-        await done.Task;
+        var stopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var changed = mic.Changed;
+        int buffers = 0;
+        capture.RecordingStopped += (_, _) => stopped.TrySetResult();
+        capture.DataAvailable += (_, e) =>
+        {
+            if (token.IsCancellationRequested || changed.IsCompleted) return;
+            Capture(e.Buffer.AsSpan(0, e.BytesRecorded));
+            if (Interlocked.Increment(ref buffers) == 1) mic.Working();
+        };
+        capture.StartRecording();
+        mic.Opened();
+        try
+        {
+            // WinMM can stop delivering buffers without raising RecordingStopped.
+            int previous = 0;
+            while (!stopped.Task.IsCompleted && !changed.IsCompleted)
+            {
+                await Task.WhenAny(stopped.Task, changed, Task.Delay(1000, token));
+                token.ThrowIfCancellationRequested();
+                int current = Volatile.Read(ref buffers);
+                if (current == previous) return;
+                previous = current;
+            }
+        }
+        finally
+        {
+            try
+            {
+                capture.StopRecording();
+                await Task.WhenAny(stopped.Task, Task.Delay(250));
+            }
+            finally
+            {
+                lock (captureLock)
+                {
+                    gate?.Reset();
+                    heldAudio?.SetLength(0);
+                    skipFirstBuffer = true;
+                }
+            }
+        }
     }
 }

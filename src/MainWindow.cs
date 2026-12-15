@@ -4,9 +4,10 @@ internal sealed class MainWindow : Form
 {
     private readonly HttpClient http;
     private readonly Settings settings;
-    private readonly Dictionary<string, string> prefs;
+    private Dictionary<string, string> prefs => settings.Preferences;
     private readonly CancellationTokenSource closing = new();
     private readonly CreditMeter credits;
+    private readonly Button apiKey = new() { Text = "API key…", AutoSize = true, Anchor = AnchorStyles.Right };
     private readonly ComboBox voice = Picker(), model = Picker(), tts = Picker(), shortcut = Picker();
     private readonly ComboBox input = Picker(), output = Picker();
     private readonly ComboBox mode = Picker(), micShortcut = Picker();
@@ -32,13 +33,13 @@ internal sealed class MainWindow : Form
     private enum MicMode { Open, Ptt, Off }
     private MicMode CurrentMode => (MicMode)mode.SelectedIndex;
     private bool PushToTalk => CurrentMode == MicMode.Ptt;
+    private bool MicEnabled => CurrentMode != MicMode.Off && !AudioDevice.Off.Equals(input.SelectedItem);
 
     public MainWindow(HttpClient http, Settings settings, Dictionary<string, string> options)
     {
         this.http = http;
         this.settings = settings;
         credits = new CreditMeter(http, closing.Token);
-        prefs = settings.LoadPreferences();
         Text = "VoiceTransmute";
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         Font = new Font("Segoe UI", 10);
@@ -50,15 +51,15 @@ internal sealed class MainWindow : Form
         StartPosition = FormStartPosition.CenterScreen;
         BuildLayout();
 
-        var voiceId = options.GetValueOrDefault("--voice") ?? prefs.GetValueOrDefault("voice_id") ?? settings.Get("ELEVENLABS_VOICE_ID") ?? Program.DefaultVoice.Id;
+        var voiceId = options.GetValueOrDefault("--voice") ?? prefs.GetValueOrDefault("voice_id") ?? Program.DefaultVoice.Id;
         var savedName = prefs.GetValueOrDefault("voice_id") == voiceId ? prefs.GetValueOrDefault("voice_name") : null;
         var initialVoice = voiceId == Program.DefaultVoice.Id ? Program.DefaultVoice : new Choice(voiceId, voiceId);
         voice.Items.Add(string.IsNullOrWhiteSpace(savedName) ? initialVoice : new Choice(voiceId, savedName));
         voice.SelectedIndex = 0;
-        SelectValue(model, options.GetValueOrDefault("--model") ?? prefs.GetValueOrDefault("model_id") ?? settings.Get("ELEVENLABS_MODEL_ID") ?? Program.DefaultModel);
-        SelectValue(tts, prefs.GetValueOrDefault("tts_model") ?? settings.Get("ELEVENLABS_TTS_MODEL_ID") ?? Program.DefaultTtsModel);
+        SelectValue(model, options.GetValueOrDefault("--model") ?? prefs.GetValueOrDefault("model_id") ?? Program.DefaultModel);
+        SelectValue(tts, prefs.GetValueOrDefault("tts_model") ?? Program.DefaultTtsModel);
         shortcut.Items.AddRange(["Shift+Enter", "Ctrl+Alt+Space", "F8", "Mouse4", "Mouse5", "off"]);
-        SelectValue(shortcut, options.GetValueOrDefault("--hotkey") ?? prefs.GetValueOrDefault("tts_hotkey") ?? settings.Get("TTS_HOTKEY") ?? "Shift+Enter");
+        SelectValue(shortcut, options.GetValueOrDefault("--hotkey") ?? prefs.GetValueOrDefault("tts_hotkey") ?? "Shift+Enter");
         mode.Items.AddRange(["Open mic with mute", "Push to talk", "Off"]);
         mode.SelectedIndex = (int)(prefs.GetValueOrDefault("mic_mode") switch
         {
@@ -85,12 +86,12 @@ internal sealed class MainWindow : Form
             LoadMicShortcut();
             ToggleControls(false);
         };
-        folder.Text = prefs.GetValueOrDefault("recordings_dir") ?? settings.RecordingDirectory;
-        noise.Checked = bool.TryParse(prefs.GetValueOrDefault("remove_noise"), out bool saved) ? saved : settings.Enabled("REMOVE_BACKGROUND_NOISE");
+        folder.Text = settings.RecordingDirectory;
+        noise.Checked = settings.RemoveNoise;
         playbackPtt.Checked = bool.TryParse(prefs.GetValueOrDefault("playback_ptt"), out bool enabled) && enabled;
         sendF13.Click += (_, _) => setupKeyTask = SendSetupKeyAsync();
-        FillDevices(input, true, options.GetValueOrDefault("--input"), prefs.GetValueOrDefault("input_device"));
-        FillDevices(output, false, options.GetValueOrDefault("--output"), prefs.GetValueOrDefault("output_device"));
+        SetUpDevices(input, true, options.GetValueOrDefault("--input"), "input_device");
+        SetUpDevices(output, false, options.GetValueOrDefault("--output"), "output_device");
 
         start.Click += (_, _) =>
         {
@@ -114,11 +115,13 @@ internal sealed class MainWindow : Form
             using var dialog = new FolderBrowserDialog { InitialDirectory = folder.Text, Description = "Save sent and received recordings" };
             if (dialog.ShowDialog(this) == DialogResult.OK) folder.Text = dialog.SelectedPath;
         };
+        apiKey.Click += async (_, _) => await EditApiKeyAsync();
         reload.LinkClicked += (_, _) => catalogTask = RefreshAsync();
         Shown += (_, _) =>
         {
             credits.RefreshBalance();
-            catalogTask = RefreshAsync();
+            if (settings.ApiKey != null) catalogTask = RefreshAsync();
+            else if (settings.HasSavedKey) Report("Windows couldn't read the saved API key. Select API key… to replace it.");
         };
         FormClosing += CloseAsync;
         ToggleControls(false);
@@ -145,8 +148,9 @@ internal sealed class MainWindow : Form
         root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         for (int row = 0; row < root.RowCount; row++) root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         Controls.Add(root);
-        var header = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, AutoSize = true, Padding = new Padding(0, 0, 0, 8) };
+        var header = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, AutoSize = true, Padding = new Padding(0, 0, 0, 8) };
         header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         header.Controls.Add(new Label { Text = "VoiceTransmute", AutoSize = true, Font = new Font(Font.FontFamily, 21, FontStyle.Bold),
             ForeColor = Color.FromArgb(24, 45, 62) }, 0, 0);
@@ -154,6 +158,7 @@ internal sealed class MainWindow : Form
         state.TextAlign = ContentAlignment.MiddleRight;
         state.Padding = new Padding(0, 10, 4, 0);
         header.Controls.Add(state, 1, 0);
+        header.Controls.Add(apiKey, 2, 0);
         root.Controls.Add(header, 0, 0);
         root.Controls.Add(credits, 0, 1);
 
@@ -211,13 +216,25 @@ internal sealed class MainWindow : Form
         };
     }
 
-    private static void FillDevices(ComboBox box, bool isInput, string? index, string? saved)
+    private void SetUpDevices(ComboBox box, bool isInput, string? index, string preference)
     {
-        var devices = LiveSession.Devices(isInput);
+        box.Items.Add(AudioDevice.Selection(isInput, index, prefs.GetValueOrDefault(preference), prefs.GetValueOrDefault(preference + "_id")));
+        box.SelectedIndex = 0;
+        box.DropDown += (_, _) => RefreshDevices(box, isInput);
+    }
+
+    private static AudioDevice? RefreshDevices(ComboBox box, bool isInput)
+    {
+        var selected = (AudioDevice)box.SelectedItem!;
+        var devices = AudioDevice.List(isInput);
+        var match = selected.Find(devices);
+        if (match == null) devices.Insert(0, selected);
+        box.BeginUpdate();
+        box.Items.Clear();
         box.Items.AddRange(devices.ToArray());
-        box.SelectedItem = index != null ? devices.Find(d => d.Id == index) :
-            devices.Find(d => d.Name == saved) ?? devices.FirstOrDefault();
-        if (index != null && box.SelectedIndex < 0) throw new ArgumentException($"Unknown device index '{index}'.");
+        box.SelectedItem = match ?? selected;
+        box.EndUpdate();
+        return match;
     }
 
     private static string Id(ComboBox box) =>
@@ -274,6 +291,7 @@ internal sealed class MainWindow : Form
                 FillChoices(voice, choices);
                 if (listedByName) return;
             }
+            catch (OperationCanceledException) { return; }
             catch (Exception e) when (!closing.IsCancellationRequested) { Report($"Voice list unavailable. Enter a voice ID. {e.Message}"); }
             await LookupVoiceAsync(Id(voice));
         }
@@ -298,8 +316,32 @@ internal sealed class MainWindow : Form
     private bool HasKey()
     {
         if (http.DefaultRequestHeaders.Contains("xi-api-key")) return true;
-        Report("Set ELEVENLABS_API_KEY in .env.local or your environment, then reopen VoiceTransmute.");
+        Report("Select API key… to enter your ElevenLabs key.");
         return false;
+    }
+
+    private async Task EditApiKeyAsync()
+    {
+        using var dialog = new ApiKeyDialog(settings, http);
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+
+        // Sessions and conversions lock the key button. Finish any account reads before changing headers.
+        Enabled = false;
+        try
+        {
+            http.CancelPendingRequests();
+            await Task.WhenAll(catalogTask, credits.Pending).ConfigureAwait(
+                ConfigureAwaitOptions.ContinueOnCapturedContext | ConfigureAwaitOptions.SuppressThrowing);
+            if (closing.IsCancellationRequested) return;
+            ElevenLabs.SetApiKey(http, settings.ApiKey);
+            FillChoices(voice, []);
+            FillChoices(model, []);
+            FillChoices(tts, []);
+            Report(settings.HasSavedKey ? "API key saved." : "Saved API key removed.");
+            credits.ResetBalance();
+            if (settings.ApiKey != null) catalogTask = RefreshAsync();
+        }
+        finally { if (!closing.IsCancellationRequested) Enabled = true; }
     }
 
     private void SaveMicShortcut(MicMode micMode)
@@ -324,10 +366,18 @@ internal sealed class MainWindow : Form
         prefs["mic_mode"] = CurrentMode.ToString().ToLowerInvariant();
         SaveMicShortcut(CurrentMode);
         prefs["recordings_dir"] = Path.GetFullPath(folder.Text.Trim());
-        prefs["input_device"] = input.Text;
-        prefs["output_device"] = output.Text;
+        SaveDevice(input, "input_device");
+        SaveDevice(output, "output_device");
         prefs["remove_noise"] = noise.Checked.ToString();
-        settings.SavePreferences(prefs);
+        settings.SavePreferences();
+
+        void SaveDevice(ComboBox box, string preference)
+        {
+            if (box.SelectedItem is not AudioDevice { Name: not null } device) return;
+            prefs[preference] = device.Name;
+            if (device.EndpointId != null) prefs[preference + "_id"] = device.EndpointId;
+            else prefs.Remove(preference + "_id");
+        }
     }
 
     private ElevenLabs Client()
@@ -344,24 +394,27 @@ internal sealed class MainWindow : Form
         if (!HasKey()) return;
         try
         {
-            if (output.SelectedItem is not Choice device || input.SelectedItem is not Choice mic)
-                throw new ArgumentException("Select a microphone or Off, and a playback device.");
+            var device = RefreshDevices(output, false) ??
+                throw new InvalidOperationException($"Playback device '{output.Text}' is unavailable. Choose a playback device.");
+            AudioDevice? mic = null;
+            if (MicEnabled)
+                mic = RefreshDevices(input, true) ??
+                    throw new InvalidOperationException($"Microphone '{input.Text}' is unavailable. Choose another microphone or Off.");
             if (Id(tts).Length == 0) throw new ArgumentException("Choose a text-to-speech model.");
             var progress = new Progress<string>(Report);
-            int? inputIndex = CurrentMode == MicMode.Off || mic.Id == "off" ? null : int.Parse(mic.Id);
-            var live = new LiveSession(Client(), Id(voice), Id(tts), inputIndex, int.Parse(device.Id), PushToTalk, playbackPtt.Checked, ((IProgress<string>)progress).Report);
+            var live = new LiveSession(Client(), Id(voice), Id(tts), mic, device, PushToTalk, playbackPtt.Checked, ((IProgress<string>)progress).Report);
             session = live;
             prompt = new SpeechPrompt(live.Speak, Id(tts), prefs.GetValueOrDefault("tts_quick_picks"), picks =>
             {
                 prefs["tts_quick_picks"] = picks;
-                try { settings.SavePreferences(prefs); }
+                try { settings.SavePreferences(); }
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException)
                 {
                     Report($"Couldn't save quick picks. {e.Message}");
                 }
             });
             var typing = CurrentMode == MicMode.Off ? default : Binding.Parse(shortcut.Text.Trim());
-            var micBinding = inputIndex.HasValue ? Binding.Parse(micShortcut.Text.Trim()) : default;
+            var micBinding = mic != null ? Binding.Parse(micShortcut.Text.Trim()) : default;
             if (playbackPtt.Checked && (typing.Key == Keys.F13 || micBinding.Key == Keys.F13))
                 throw new ArgumentException("Choose a different VoiceTransmute shortcut so F13 can control playback push-to-talk.");
             if (typing != default && typing == micBinding)
@@ -380,7 +433,7 @@ internal sealed class MainWindow : Form
                 prompt.Hide();
             });
             ToggleControls(true);
-            state.Text = inputIndex == null ? "Typed speech only" : PushToTalk ? "Ready to talk" : "Listening";
+            state.Text = mic == null ? "Typed speech only" : PushToTalk ? "Ready to talk" : "Listening";
             Report("Recordings are saved in " + prefs["recordings_dir"]);
             await Task.Run(() => live.RunAsync(token));
         }
@@ -401,12 +454,13 @@ internal sealed class MainWindow : Form
     {
         start.Text = running ? "Stop session" : "Start session";
         start.Enabled = setupKeyTask.IsCompleted;
-        mute.Enabled = running && CurrentMode != MicMode.Off && Id(input) != "off";
+        mute.Enabled = running && MicEnabled;
         mute.Text = PushToTalk ? "Hold to talk" : "Mute mic";
         type.Enabled = running;
         foreach (var control in new Control[] { model, tts, output, mode, folder, browse, playbackPtt })
             control.Enabled = !running;
         sendF13.Enabled = !running && setupKeyTask.IsCompleted;
+        apiKey.Enabled = !running && file.Enabled;
         input.Enabled = micShortcut.Enabled = shortcut.Enabled = noise.Enabled = !running && CurrentMode != MicMode.Off;
         reload.Enabled = !running && catalogTask.IsCompleted;
         if (!running) state.Text = "Idle";
@@ -448,7 +502,7 @@ internal sealed class MainWindow : Form
     private async Task ConvertFileAsync()
     {
         if (!HasKey()) return;
-        file.Enabled = false;
+        apiKey.Enabled = file.Enabled = false;
         try
         {
             using var dialog = new OpenFileDialog { Filter = "Audio files|*.webm;*.wav;*.mp3;*.m4a;*.flac;*.ogg|All files|*.*" };
@@ -462,7 +516,11 @@ internal sealed class MainWindow : Form
         }
         catch (OperationCanceledException) when (closing.IsCancellationRequested) { }
         catch (Exception e) { Report(e.Message); }
-        finally { file.Enabled = true; }
+        finally
+        {
+            file.Enabled = true;
+            apiKey.Enabled = listening == null;
+        }
     }
 
     private async void CloseAsync(object? sender, FormClosingEventArgs e)

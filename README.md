@@ -4,15 +4,29 @@ VoiceTransmute is a Windows desktop voice changer built in C#. It sends a comple
 
 ## Run on Windows
 
-Install the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0). From the project folder, copy `.env.example` to `.env.local` on first setup and enter your ElevenLabs key there. An existing `ELEVENLABS_API_KEY` environment variable takes precedence. The app also reads an existing `.env`.
+Open `VoiceTransmute.exe` from the Windows release. To run from source, install the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) and run the following from the project folder.
 
 ```powershell
 dotnet run
 ```
 
+Select **API key…** and paste or type your [ElevenLabs key](https://elevenlabs.io/app/settings/api-keys). The window checks the key automatically. Select **Save** to apply it immediately. Both the desktop app and command-line conversion use the key in `preferences.json`. Windows encrypts it for your user account. If you used an earlier version, enter your key here once. VoiceTransmute no longer reads environment files or environment variables.
+
+### API key permissions
+
+For all features, grant **Voice Changer** and **Text to Speech** access, plus **Read** access to **Voices**, **Models**, and **User**. The key window shows which feature uses each permission. After editing permissions in ElevenLabs, select **Revalidate** to check again.
+
+A green check indicates access and a red X indicates a denial or an invalid key. **Unverified** means the check was inconclusive. You can save a key with limited permissions. The two speech checks use an empty text string and a WAV header with no audio samples, each with a placeholder voice ID. The app infers access from the specific errors returned by those endpoints.
+
+### Start a session
+
 The desktop window lists voices by name and remembers the selected name between launches. The initial voice is **Aleena**. You can also paste a voice ID and press Enter to look up its name. The microphone model defaults to `eleven_multilingual_sts_v2` and the typed-speech model to `eleven_multilingual_v2`.
 
 Choose your voice, microphone, playback device, shortcuts, and recordings folder, then select **Start session**. Use headphones or a virtual audio device to keep speaker playback out of your microphone. Voice changes take effect for new requests during a session. Stop the session to change its devices, models, or shortcuts. The window remembers choices in `preferences.json`.
+
+The device lists refresh when opened. **Start session** opens the selected playback device and, if enabled, the microphone. Named devices stay selected when Windows renumbers them. **Windows default** follows the system default.
+
+Changing the Windows default input also reconnects playback, including in typed-only mode, so a virtual cable can recover when its recording side changes. If a device disconnects, VoiceTransmute tries to reopen it up to four times, waiting 250 ms before each attempt. If all four fail, the session ends. **Stop session** cancels pending retries.
 
 ## Speaking and typing
 
@@ -48,8 +62,4 @@ dotnet run -- convert recording.wav output.mp3 --voice S9AUzrVuj5nElOcWrzo1
 dotnet run -- devices
 ```
 
-The conversion command writes the requested MP3 and the archival pair. Optional desktop launch flags include `--input`, `--output`, `--voice`, `--model`, and `--hotkey`. Device indices come from the `devices` command.
-
-## Python compatibility
-
-On Windows, `python main.py` opens the C# desktop app. On macOS and Linux, the Python console client supports Silero-gated microphone conversion and saves a sent WAV and the returned WAV in `RECORDINGS_DIR`. Install Python 3.11 or later and PortAudio, then run `python -m pip install -r requirements.txt` and `python main.py`. The desktop window and global shortcuts require Windows.
+The conversion command uses the saved voice and model unless you pass `--voice` or `--model`. It writes the requested MP3 and the archival pair. Optional desktop launch flags include `--input`, `--output`, `--voice`, `--model`, and `--hotkey`. Device indices come from the `devices` command.

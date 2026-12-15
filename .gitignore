@@ -3,9 +3,6 @@
 bin/
 obj/
 preferences.json
-__pycache__/
-*.pyc
-venv/
 debug/
 vt-*-sent.*
 vt-*-received.*

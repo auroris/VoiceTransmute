@@ -38,12 +38,20 @@ internal sealed class CreditMeter : TableLayoutPanel
         Pending = ReadBalanceAsync();
     }
 
+    public void ResetBalance()
+    {
+        bar.Visible = false;
+        bar.AccessibleDescription = null;
+        balance.Text = "Loading credit balance…";
+        RefreshBalance();
+    }
+
     private async Task ReadBalanceAsync()
     {
         refresh.Enabled = false;
         if (!http.DefaultRequestHeaders.Contains("xi-api-key"))
         {
-            balance.Text = "Set an ElevenLabs API key to see remaining credits.";
+            balance.Text = "Select API key… to connect to ElevenLabs.";
             return;
         }
         try

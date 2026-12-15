@@ -94,12 +94,12 @@ jobs:
           account: ${{ vars.SIGNING_ACCOUNT }}
           certificate-profile: ${{ vars.SIGNING_CERTIFICATE_PROFILE }}
 
-      # The ZIP carries the README, the license and an example key file beside the application.
+      # The ZIP carries the README and the license beside the application.
       - name: Package the ZIP and its checksum
         env:
           RELEASE_VERSION: ${{ steps.version.outputs.version }}
         run: |
-          Copy-Item -Path README.md, LICENSE, .env.example -Destination artifacts/publish
+          Copy-Item -Path README.md, LICENSE -Destination artifacts/publish
           New-Item -ItemType Directory -Path artifacts/release -Force | Out-Null
           $name = "VoiceTransmute-$env:RELEASE_VERSION-win-x64.zip"
           Compress-Archive -Path artifacts/publish/* -DestinationPath "artifacts/release/$name"

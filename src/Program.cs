@@ -21,7 +21,7 @@ internal static class Program
             if (args is ["devices"])
             {
                 foreach (bool input in new[] { true, false })
-                    foreach (var device in LiveSession.Devices(input))
+                    foreach (var device in AudioDevice.List(input))
                         Console.WriteLine($"{(input ? "Input" : "Output")} {device.Id}: {device.Name}");
                 return 0;
             }
@@ -39,16 +39,16 @@ internal static class Program
             }
 
             var settings = new Settings();
-            using var http = new HttpClient { BaseAddress = new Uri("https://api.elevenlabs.io/"), Timeout = TimeSpan.FromMinutes(5) };
-            var keyValue = settings.Get("ELEVENLABS_API_KEY");
-            if (keyValue != null) http.DefaultRequestHeaders.Add("xi-api-key", keyValue);
+            using var http = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false })
+                { BaseAddress = new Uri("https://api.elevenlabs.io/"), Timeout = TimeSpan.FromMinutes(5) };
+            ElevenLabs.SetApiKey(http, settings.ApiKey);
             if (file)
             {
-                if (keyValue == null) throw new ArgumentException("Set ELEVENLABS_API_KEY in .env.local or the environment.");
-                var voice = options.GetValueOrDefault("--voice") ?? settings.Get("ELEVENLABS_VOICE_ID") ?? DefaultVoice.Id;
-                var model = options.GetValueOrDefault("--model") ?? settings.Get("ELEVENLABS_MODEL_ID") ?? DefaultModel;
-                var dir = settings.LoadPreferences().GetValueOrDefault("recordings_dir") ?? settings.RecordingDirectory;
-                var api = new ElevenLabs(http, model, settings.Enabled("REMOVE_BACKGROUND_NOISE"), dir);
+                if (settings.ApiKey == null) throw new ArgumentException(
+                    "Open VoiceTransmute and select API key… to save your ElevenLabs key in preferences.json.");
+                var voice = options.GetValueOrDefault("--voice") ?? settings.Preferences.GetValueOrDefault("voice_id") ?? DefaultVoice.Id;
+                var model = options.GetValueOrDefault("--model") ?? settings.Preferences.GetValueOrDefault("model_id") ?? DefaultModel;
+                var api = new ElevenLabs(http, model, settings.RemoveNoise, settings.RecordingDirectory);
                 using var stop = new CancellationTokenSource();
                 Console.CancelKeyPress += (_, e) => { e.Cancel = true; stop.Cancel(); };
                 ConvertFileAsync(api, args[1], args[2], voice, stop.Token).GetAwaiter().GetResult();
