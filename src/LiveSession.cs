@@ -3,10 +3,10 @@ using NAudio.Wave;
 
 namespace VoiceTransmute;
 
-internal sealed class LiveSession(ElevenLabs api, string voiceId, string ttsModel, AudioDevice? input, AudioDevice output, bool pushToTalk, bool playbackPtt,
+internal sealed class LiveSession(ElevenLabs api, Settings settings, string voiceId, string ttsModel, AudioDevice? input, AudioDevice output, bool pushToTalk, bool playbackPtt,
     Action<string> report)
 {
-    private sealed record Request(string Voice, byte[]? Recording = null, string? Text = null);
+    private sealed record Request(string Voice, byte[]? Recording = null, string? Text = null, TtsSettings? Tuning = null);
     private readonly Channel<Request> requests = Channel.CreateBounded<Request>(8);
     private readonly object captureLock = new();
     private SpeechGate? gate;
@@ -28,7 +28,11 @@ internal sealed class LiveSession(ElevenLabs api, string voiceId, string ttsMode
         }
     }
 
-    public bool Speak(string text) => requests.Writer.TryWrite(new Request(Volatile.Read(ref voice), Text: text));
+    public bool Speak(string text)
+    {
+        var id = Volatile.Read(ref voice);
+        return requests.Writer.TryWrite(new Request(id, Text: text, Tuning: settings.GetTtsSettings(id, ttsModel)));
+    }
 
     public void SetTalking(bool pressed)
     {
@@ -131,7 +135,7 @@ internal sealed class LiveSession(ElevenLabs api, string voiceId, string ttsMode
                     else
                     {
                         token.ThrowIfCancellationRequested();
-                        result = await api.SpeakAsync(request.Text!, request.Voice, ttsModel, CancellationToken.None);
+                        result = await api.SpeakAsync(request.Text!, request.Voice, ttsModel, request.Tuning, CancellationToken.None);
                     }
                     report($"Saved {Path.GetFileName(result)}");
                     await playback.Writer.WriteAsync(result, token);

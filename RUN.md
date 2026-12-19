@@ -9,6 +9,8 @@ To reuse a saved key, open **API key…** and choose **Copy saved key**. **Show*
 
 Press **Shift+Enter** to type a message. Press Enter to speak it or Escape to dismiss it. For typed speech alone, choose **Off (typed speech only)** in the microphone list.
 
+Select **Voice settings…** beside the text-to-speech model to adjust Similarity and Stability for new typed lines. Eleven v3 offers Stability presets only. **Save** remembers your choices locally for the selected voice and model. **Use ElevenLabs defaults** resets just that combination.
+
 For an existing recording, use **Convert file…** in the window or run the following command.
 
 ```powershell

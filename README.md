@@ -46,6 +46,14 @@ The credit bar shows the remaining and total ElevenLabs credits for the current 
 
 The typing shortcut defaults to **Shift+Enter**. Push-to-talk defaults to **Mouse4**. Pick a preset or enter a keyboard combination such as `Ctrl+Alt+V`. `Mouse4` and `Mouse5` are the two mouse side buttons. Choose **off** to use the corresponding on-screen control alone. Each active global shortcut is reserved while the session runs.
 
+### Typed voice settings
+
+Choose a voice and a text-to-speech model, then select **Voice settings…**. Raise **Similarity** to follow the original voice more closely. Lower **Stability** for more expression or raise it for a steadier delivery. The sliders start at 75% similarity and 50% stability. [Eleven v3](https://elevenlabs.io/docs/eleven-creative/playground/text-to-speech) offers **Creative**, **Natural**, and **Robust** stability presets and has no similarity slider.
+
+Until you select **Save**, VoiceTransmute uses the voice settings from ElevenLabs. It saves your adjustments locally in `preferences.json` for each voice ID and model ID together. **Use ElevenLabs defaults** clears only the selected pair. Neither action changes your ElevenLabs account.
+
+You can adjust settings during a session. Each typed line keeps the settings it had when you submitted it. Microphone and file conversions are unaffected.
+
 ## Saved recordings
 
 Every request gets a timestamp and unique ID. The default recordings folder is the project directory when running from this checkout. Choose another directory with **Browse…**.

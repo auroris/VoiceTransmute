@@ -8,6 +8,7 @@ internal sealed class MainWindow : Form
     private readonly CancellationTokenSource closing = new();
     private readonly CreditMeter credits;
     private readonly Button apiKey = new() { Text = "API key…", AutoSize = true, Anchor = AnchorStyles.Right };
+    private readonly Button voiceSettings = new() { Text = "Voice settings…", AutoSize = true };
     private readonly ComboBox voice = Picker(), model = Picker(), tts = Picker(), shortcut = Picker();
     private readonly ComboBox input = Picker(), output = Picker();
     private readonly ComboBox mode = Picker(), micShortcut = Picker();
@@ -116,6 +117,8 @@ internal sealed class MainWindow : Form
             if (dialog.ShowDialog(this) == DialogResult.OK) folder.Text = dialog.SelectedPath;
         };
         apiKey.Click += async (_, _) => await EditApiKeyAsync();
+        voiceSettings.Click += (_, _) => EditVoiceSettings();
+        tts.DropDown += (_, _) => tts.DropDownWidth = tts.Width + voiceSettings.Width;
         reload.LinkClicked += (_, _) => catalogTask = RefreshAsync();
         Shown += (_, _) =>
         {
@@ -185,7 +188,7 @@ internal sealed class MainWindow : Form
         Field("Microphone", input, 0, 1);
         Field("Playback device", output, 1, 1);
         Field("Voice changer model", model, 0, 2);
-        Field("Text-to-speech model", tts, 1, 2);
+        Field("Text-to-speech model", tts, 1, 2, action: voiceSettings);
         Field("Microphone mode", mode, 0, 3);
         Field("Mute / push-to-talk shortcut", micShortcut, 1, 3);
         Field("Type-to-speak shortcut", shortcut, 0, 4);
@@ -320,6 +323,24 @@ internal sealed class MainWindow : Form
         return false;
     }
 
+    private void EditVoiceSettings()
+    {
+        var voiceId = Id(voice);
+        var modelId = Id(tts);
+        if (voiceId.Length == 0 || modelId.Length == 0)
+        {
+            Report("Choose a voice and text-to-speech model first.");
+            return;
+        }
+        using var dialog = new VoiceSettingsDialog(voice.Text, tts.Text, modelId, settings.GetTtsSettings(voiceId, modelId));
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        try { settings.SaveTtsSettings(voiceId, modelId, dialog.Values); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            Report($"Couldn't save voice settings. {error.Message}");
+        }
+    }
+
     private async Task EditApiKeyAsync()
     {
         using var dialog = new ApiKeyDialog(settings, http);
@@ -402,7 +423,7 @@ internal sealed class MainWindow : Form
                     throw new InvalidOperationException($"Microphone '{input.Text}' is unavailable. Choose another microphone or Off.");
             if (Id(tts).Length == 0) throw new ArgumentException("Choose a text-to-speech model.");
             var progress = new Progress<string>(Report);
-            var live = new LiveSession(Client(), Id(voice), Id(tts), mic, device, PushToTalk, playbackPtt.Checked, ((IProgress<string>)progress).Report);
+            var live = new LiveSession(Client(), settings, Id(voice), Id(tts), mic, device, PushToTalk, playbackPtt.Checked, ((IProgress<string>)progress).Report);
             session = live;
             prompt = new SpeechPrompt(live.Speak, Id(tts), prefs.GetValueOrDefault("tts_quick_picks"), picks =>
             {

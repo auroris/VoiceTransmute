@@ -64,13 +64,20 @@ internal sealed class ElevenLabs(HttpClient http, string model, bool removeNoise
         return (conversion, tts);
     }
 
-    public async Task<string> SpeakAsync(string text, string voice, string ttsModel, CancellationToken cancellation)
+    public async Task<string> SpeakAsync(string text, string voice, string ttsModel, TtsSettings? settings, CancellationToken cancellation)
     {
         var files = new Recordings(directory);
         using var source = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(text));
         await files.SaveAsync("-sent.txt", source, cancellation);
         var path = $"v1/text-to-speech/{Uri.EscapeDataString(voice)}?output_format=mp3_44100_128";
-        using var response = await http.PostAsJsonAsync(path, new { text, model_id = ttsModel }, cancellation);
+        var body = new Dictionary<string, object> { ["text"] = text, ["model_id"] = ttsModel };
+        if (settings != null)
+        {
+            var overrides = new Dictionary<string, double> { ["stability"] = settings.Stability / 100d };
+            if (settings.Similarity is int similarity) overrides["similarity_boost"] = similarity / 100d;
+            body["voice_settings"] = overrides;
+        }
+        using var response = await http.PostAsJsonAsync(path, body, cancellation);
         return await SaveAudioAsync(response, files, cancellation);
     }
 
