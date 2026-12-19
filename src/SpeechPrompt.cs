@@ -7,6 +7,7 @@ internal sealed class SpeechPrompt : Form
 {
     private readonly TextBox input = new() { Dock = DockStyle.Fill, AccessibleName = "Text to speak" };
     private readonly Func<string, bool> submit;
+    private readonly bool supportsTags;
 
     public SpeechPrompt(Func<string, bool> submit, string modelId, string? savedPicks, Action<string> savePicks)
     {
@@ -18,7 +19,7 @@ internal sealed class SpeechPrompt : Form
         StartPosition = FormStartPosition.Manual;
         MaximizeBox = MinimizeBox = ShowInTaskbar = false;
         TopMost = true;
-        bool supportsTags = modelId is "eleven_v3" or "eleven_v4" or "eleven_v4_turbo";
+        supportsTags = modelId is "eleven_v3" or "eleven_v4" or "eleven_v4_turbo";
         ClientSize = supportsTags ? new Size(620, 405) : new Size(470, 58);
         Padding = new Padding(12);
         var speak = new Button { Text = "Speak", Dock = DockStyle.Right, Width = 76 };
@@ -91,7 +92,7 @@ internal sealed class SpeechPrompt : Form
             }
             Controls.Add(scroll);
             Controls.Add(quick);
-            input.TextChanged += (_, _) => ConvertEmoticons();
+            input.TextChanged += (_, _) => ConvertShortcuts();
         }
         Controls.Add(entry);
         AcceptButton = speak;
@@ -114,10 +115,19 @@ internal sealed class SpeechPrompt : Form
         input.Focus();
     }
 
-    private void ConvertEmoticons()
+    private void ConvertShortcuts(bool submitting = false)
     {
         var text = input.Text;
-        var caret = input.SelectionStart;
+        var originalCaret = input.SelectionStart;
+        var caret = originalCaret;
+        text = Regex.Replace(text, @"(?i)\blol\b", match =>
+        {
+            const string laugh = "[laugh]";
+            if (!submitting && match.Index + match.Length == text.Length) return match.Value;
+            if (match.Index < originalCaret) caret += laugh.Length - match.Length;
+            return laugh;
+        });
+
         Match face;
         while ((face = Regex.Match(text, @":(?:\)|'\(|\()")).Success)
         {
@@ -145,6 +155,7 @@ internal sealed class SpeechPrompt : Form
 
     private void Submit()
     {
+        if (supportsTags) ConvertShortcuts(submitting: true);
         var text = input.Text.Trim();
         if (text.Length == 0) { Dismiss(); return; }
         if (submit(text)) Dismiss();
