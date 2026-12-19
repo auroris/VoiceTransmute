@@ -5,6 +5,8 @@
 3. Select **API key…** and enter your ElevenLabs key. Check the permission results. If you change access in ElevenLabs, select **Revalidate**. Select **Save** to store the key in `preferences.json` for your Windows account.
 4. Choose a voice, a playback device, and a recordings folder. Choose a microphone mode and click **Start session**. In **Open mic with mute** or **Push to talk**, select **No keybinding** to control the mic with the on-screen button alone. In **Off** mode the app skips mic capture and ignores global hotkeys. Click **Type to speak** to enter text.
 
+To reuse a saved key, open **API key…** and choose **Copy saved key**. **Show** and **Hide** control visibility of the text in the field.
+
 Press **Shift+Enter** to type a message. Press Enter to speak it or Escape to dismiss it. For typed speech alone, choose **Off (typed speech only)** in the microphone list.
 
 For an existing recording, use **Convert file…** in the window or run the following command.

@@ -12,6 +12,10 @@ dotnet run
 
 Select **API key…** and paste or type your [ElevenLabs key](https://elevenlabs.io/app/settings/api-keys). The window checks the key automatically. Select **Save** to apply it immediately. Both the desktop app and command-line conversion use the key in `preferences.json`. Windows encrypts it for your user account. If you used an earlier version, enter your key here once. VoiceTransmute no longer reads environment files or environment variables.
 
+To reuse the saved key, open **API key…** and select **Copy saved key**. This copies the stored key even if you've typed a replacement and haven't saved it. The button asks Windows to exclude the key from clipboard history and cloud sync. The key remains on the current clipboard until you replace or clear it.
+
+Select **Show** to read the current field and **Hide** to mask it again. Switching to another window also hides the key. You can close the dialog with **Cancel** after retrieving the key.
+
 ### API key permissions
 
 For all features, grant **Voice Changer** and **Text to Speech** access, plus **Read** access to **Voices**, **Models**, and **User**. The key window shows which feature uses each permission. After editing permissions in ElevenLabs, select **Revalidate** to check again.

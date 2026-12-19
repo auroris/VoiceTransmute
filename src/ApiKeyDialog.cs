@@ -7,7 +7,8 @@ internal sealed class ApiKeyDialog : Form
     private readonly HttpClient http;
     private readonly Settings settings;
     private readonly TextBox entry = new() { UseSystemPasswordChar = true, AccessibleName = "ElevenLabs API key",
-        Anchor = AnchorStyles.Left | AnchorStyles.Right, PlaceholderText = "Paste or type your ElevenLabs API key" };
+        Font = new Font("Consolas", 10), Anchor = AnchorStyles.Left | AnchorStyles.Right,
+        PlaceholderText = "Paste or type your ElevenLabs API key" };
     private readonly Button revalidate = new() { Text = "Revalidate", AutoSize = true, Enabled = false };
     private readonly Button save = new() { Text = "Save", AutoSize = true, Enabled = false };
     private readonly Label summary = new() { AutoSize = true, Margin = new Padding(3, 12, 3, 12) };
@@ -28,23 +29,61 @@ internal sealed class ApiKeyDialog : Form
         AutoSizeMode = AutoSizeMode.GrowAndShrink;
         BackColor = Color.FromArgb(242, 245, 247);
 
-        var layout = new TableLayoutPanel { AutoSize = true, ColumnCount = 2, Padding = new Padding(18) };
+        var layout = new TableLayoutPanel { AutoSize = true, ColumnCount = 3, Padding = new Padding(18) };
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         Controls.Add(layout);
         var bold = new Font(Font, FontStyle.Bold);
-        layout.Controls.Add(new Label { Text = "ElevenLabs API key", Font = bold, AutoSize = true }, 0, 0);
+        layout.Controls.Add(new Label { Text = "ElevenLabs API key", Font = bold, AutoSize = true, Anchor = AnchorStyles.Left }, 0, 0);
         entry.Text = settings.ApiKey ?? "";
         layout.Controls.Add(entry, 0, 1);
-        layout.Controls.Add(revalidate, 1, 1);
+        var show = new Button { Text = "Show", AutoSize = true, Enabled = entry.TextLength > 0 };
+        layout.Controls.Add(show, 1, 1);
+        layout.Controls.Add(revalidate, 2, 1);
+        var copy = new Button { Text = "Copy saved key", AutoSize = true, Anchor = AnchorStyles.Right,
+            Enabled = !string.IsNullOrEmpty(settings.ApiKey) };
+        layout.Controls.Add(copy, 1, 0);
+        layout.SetColumnSpan(copy, 2);
+
+        void ShowKey(bool visible)
+        {
+            entry.UseSystemPasswordChar = !visible;
+            show.Text = visible ? "Hide" : "Show";
+        }
+        show.Click += (_, _) => ShowKey(entry.UseSystemPasswordChar);
+        Deactivate += (_, _) =>
+        {
+            ShowKey(false);
+            copy.Text = "Copy saved key";
+        };
+        copy.Click += (_, _) =>
+        {
+            if (settings.ApiKey is not { Length: > 0 } key) return;
+            try
+            {
+                var data = new DataObject();
+                data.SetText(key);
+                // Ask Windows to omit the key from clipboard history and cloud sync.
+                using var marker = new MemoryStream([1]);
+                data.SetData("ExcludeClipboardContentFromMonitorProcessing", false, marker);
+                Clipboard.SetDataObject(data, copy: true);
+                copy.Text = "Key copied";
+            }
+            catch (System.Runtime.InteropServices.ExternalException)
+            {
+                MessageBox.Show(this, "Couldn't copy the saved key. Try again.", Text);
+            }
+        };
+        copy.Leave += (_, _) => copy.Text = "Copy saved key";
 
         var grid = new TableLayoutPanel { AutoSize = true, ColumnCount = 3, Dock = DockStyle.Fill, BackColor = Color.White,
-            Padding = new Padding(10, 8, 10, 8), Margin = new Padding(3, 12, 3, 0), MinimumSize = new Size(530, 0) };
+            Padding = new Padding(10, 8, 10, 8), Margin = new Padding(3, 12, 3, 0), MinimumSize = new Size(610, 0) };
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         layout.Controls.Add(grid, 0, 2);
-        layout.SetColumnSpan(grid, 2);
+        layout.SetColumnSpan(grid, 3);
         foreach (var heading in new[] { "Permission", "Used for", "Status" })
             grid.Controls.Add(new Label { Text = heading, AutoSize = true, Font = bold, Margin = new Padding(4, 3, 12, 6) });
         for (int i = 0; i < results.Length; i++)
@@ -58,7 +97,7 @@ internal sealed class ApiKeyDialog : Form
             grid.Controls.Add(results[i]);
         }
         layout.Controls.Add(summary, 0, 3);
-        layout.SetColumnSpan(summary, 2);
+        layout.SetColumnSpan(summary, 3);
         var cancel = new Button { Text = "Cancel", AutoSize = true, DialogResult = DialogResult.Cancel };
         var buttons = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft,
             WrapContents = false, Margin = Padding.Empty };
@@ -75,7 +114,7 @@ internal sealed class ApiKeyDialog : Form
             buttons.Controls.Add(remove);
         }
         layout.Controls.Add(buttons, 0, 4);
-        layout.SetColumnSpan(buttons, 2);
+        layout.SetColumnSpan(buttons, 3);
         AcceptButton = save;
         CancelButton = cancel;
         Shown += async (_, _) =>
@@ -83,7 +122,12 @@ internal sealed class ApiKeyDialog : Form
             entry.SelectAll();
             await ValidateKeyAsync(manual: settings.ApiKey != null);
         };
-        entry.TextChanged += async (_, _) => await ValidateKeyAsync(manual: false);
+        entry.TextChanged += async (_, _) =>
+        {
+            show.Enabled = entry.TextLength > 0;
+            if (!show.Enabled) ShowKey(false);
+            await ValidateKeyAsync(manual: false);
+        };
         revalidate.Click += async (_, _) => await ValidateKeyAsync(manual: true);
         save.Click += (_, _) => SaveKey(entry.Text.Trim());
         FormClosing += (_, _) => validation?.Cancel();
